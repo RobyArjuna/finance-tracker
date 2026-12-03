@@ -28,6 +28,7 @@ Test memakai database `finance_test`. Wajib `-e DB_DATABASE=finance_test`: env c
 - `monthly_budgets.category_id` null = budget total bulan itu (unik per bulan, `NULLS NOT DISTINCT`).
 - `report_logs` unik per `(telegram_user_id, type, period_start)` untuk mencegah laporan dobel.
 - Kategori default di `CategorySeeder` (idempoten), dijalankan setiap deploy.
+- Semua tulis/baca transaksi lewat `App\Services\TransactionService` (validasi, cek kepemilikan, filter `type`/`category_id`/`date_from`/`date_to`/`week`/`month`/`search`, paginasi). Entry point (bot) jangan menulis model `Transaction` langsung.
 
 ## Catatan test
 
