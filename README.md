@@ -1,6 +1,6 @@
 # Finance Tracker
 
-Pencatat keuangan pribadi lewat **Telegram bot**. Laravel 13 (PHP 8.5) + PostgreSQL 18, berjalan dengan Docker Compose di server OCI ARM64. Tidak ada web frontend dan tidak ada port publik.
+Pencatat keuangan pribadi lewat **Telegram bot**. Laravel 13 (PHP 8.5) + PostgreSQL 18, berjalan dengan Docker Compose (dipakai di server OCI ARM64). Tidak ada web frontend dan tidak ada port publik. Ini aplikasi **pribadi**: hanya ID Telegram yang kamu daftarkan yang dilayani, dan dokumentasi/UI-nya berbahasa Indonesia.
 
 ## Fitur
 
@@ -24,7 +24,64 @@ Pencatat keuangan pribadi lewat **Telegram bot**. Laravel 13 (PHP 8.5) + Postgre
 | Skema database | `database/migrations/` |
 | Deploy, backup, restore | `scripts/` |
 
-## Menjalankan
+## Pasang dari nol
+
+Butuh: mesin Linux (atau Docker Desktop) dengan **Docker + Docker Compose v2**, akses internet keluar, dan akun Telegram. Tidak perlu PHP, Composer, domain, maupun port yang dibuka: bot memakai long polling (koneksi keluar saja).
+
+**1. Buat bot Telegram.** Di Telegram buka [@BotFather](https://t.me/BotFather), kirim `/newbot`, ikuti pertanyaannya, lalu salin token yang diberikan. Perlakukan token seperti password.
+
+**2. Ambil kode dan siapkan `.env`.**
+
+```bash
+git clone https://github.com/RobyArjuna/finance-tracker.git
+cd finance-tracker
+cp .env.example .env
+```
+
+Edit `.env`:
+
+| Variabel | Isi |
+| --- | --- |
+| `DB_PASSWORD` | Password acak untuk database, mis. hasil `openssl rand -hex 24` |
+| `TELEGRAM_BOT_TOKEN` | Token dari BotFather |
+| `TELEGRAM_ALLOWED_IDS` | ID Telegram yang boleh memakai bot, dipisah koma. Isi nanti di langkah 4 jika belum tahu |
+| `FINANCE_WEEK_ANCHOR` (opsional, tambahkan sendiri) | Hari Senin yang menjadi awal WEEK 01. Default `2026-11-30` |
+
+`APP_TIMEZONE` default `Asia/Jakarta`; ubah jika perlu. Rekening bawaan ada di `config/finance.php`.
+
+**3. Build dan jalankan.**
+
+```bash
+docker compose build
+# APP_KEY sekali saja; salin hasilnya ke APP_KEY= di .env
+docker compose run --rm --no-deps scheduler php artisan key:generate --show
+
+docker compose up -d --wait postgres
+docker compose run --rm scheduler sh -c 'php artisan migrate --force && php artisan db:seed --force'
+docker compose up -d
+docker compose ps        # postgres, bot, scheduler harus Up
+```
+
+**4. Daftarkan ID Telegram-mu.** Kirim `/start` ke bot yang baru dibuat. Kalau ID belum terdaftar, bot membalas "Akses ditolak" beserta ID Telegram-mu. Masukkan ID itu ke `TELEGRAM_ALLOWED_IDS`, lalu buat ulang container supaya `.env` terbaca:
+
+```bash
+docker compose up -d --force-recreate bot scheduler
+```
+
+Kirim `/start` lagi. Lanjutkan dengan [panduan penggunaan](docs/panduan.md): atur saldo awal rekening dengan `/rekening saldo BCA 5jt`, lalu mulai mencatat.
+
+**Pemeliharaan**
+
+- Log: `docker compose logs -f bot`. Bot hanya menulis saat start dan saat ada masalah.
+- Update: `git pull`, lalu ulangi langkah `build`, `migrate`, dan `up -d` di atas.
+- Backup: `scripts/backup.sh` membuat dump harian dan menyimpan 14 hari, tetapi path-nya tetap (`/opt/finance`). Pasang repo di sana, atau ubah `DIR` dan `COMPOSE` di dalam skrip, lalu jadwalkan lewat cron. Restore: `scripts/restore.sh`.
+- Tes: lihat bagian Menjalankan di bawah dan `AGENTS.md`.
+
+Catatan keamanan: jangan membuka port apa pun untuk aplikasi ini, dan jangan pernah commit `.env`.
+
+## Menjalankan (server OCI milik pemilik repo)
+
+Bagian ini khusus untuk deploy ke server pemilik repo lewat alias SSH `oci` ke `/opt/finance`. Jika kamu mengikuti "Pasang dari nol", abaikan bagian ini.
 
 PHP tidak diinstal di PC maupun host server; semuanya di Docker.
 
