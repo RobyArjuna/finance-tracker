@@ -352,6 +352,47 @@ class BotTest extends TestCase
         $this->assertNull(\App\Models\Account::where('name', 'Mandiri')->first());
     }
 
+    // --- export ---
+
+    private function lastDocument(): ?array
+    {
+        $req = collect(Http::recorded())->map(fn ($p) => $p[0])
+            ->filter(fn (Request $r) => str_ends_with($r->url(), '/sendDocument'))->last();
+
+        return $req ? collect($req->data())->firstWhere('name', 'document') : null;
+    }
+
+    public function test_export_sends_a_csv_with_safe_cells(): void
+    {
+        $this->send('pengeluaran 25000 =cmd|calc bca');
+        $this->tap('cat:'.$this->catId('expense', 'Makanan'));
+        $this->tap('ok');
+        $this->send('pemasukan 6500000 gaji ke mandiri tgl 29/11');
+        $this->tap('ok');
+
+        $this->send('/export all');
+        $doc = $this->lastDocument();
+        $this->assertSame('transaksi-semua.csv', $doc['filename']);
+        $lines = explode("\n", trim(substr($doc['contents'], 3)));
+        $this->assertSame('id,tanggal,periode,jenis,kategori,rekening,jumlah,keterangan', $lines[0]);
+        $this->assertStringContainsString(',"WEEK 00",income,Gaji,Mandiri,6500000,', $lines[1]);
+        $this->assertStringContainsString("'=cmd|calc", $lines[2]);
+
+        $this->send('/export 2026-12');
+        $this->assertSame('transaksi-2026-12.csv', $this->lastDocument()['filename']);
+        $this->assertStringNotContainsString('Gaji', $this->lastDocument()['contents']);
+    }
+
+    public function test_export_validates_and_handles_empty(): void
+    {
+        $this->send('/export besok');
+        $this->assertStringContainsString('Pakai:', $this->lastReply());
+
+        $this->send('/export');
+        $this->assertStringContainsString('Tidak ada transaksi', $this->lastReply());
+        $this->assertNull($this->lastDocument());
+    }
+
     // --- read-only commands and questions ---
 
     public function test_commands_respond(): void

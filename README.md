@@ -9,7 +9,8 @@ Pencatat keuangan pribadi lewat **Telegram bot**. Laravel 13 (PHP 8.5) + Postgre
 - Laporan mingguan dan bulanan (total, rincian kategori, transaksi terbesar, perbandingan periode sebelumnya). Laporan minggu lalu dikirim otomatis Senin 08:00 WIB, tidak pernah dobel.
 - Budget bulanan total atau per kategori, notifikasi saat 80% dan 100%.
 - Setiap transaksi dicatat ke sebuah rekening (default BCA, Mandiri, Krom, Shopee; tambah sendiri lewat tombol "Lainnya" atau `/rekening tambah <nama> [saldo]`). `/saldo` menampilkan saldo per rekening; `/rekening saldo <nama> <jumlah>` mengatur saldo saat ini. Belum ada transfer antar rekening.
-- Riwayat, ubah, hapus. Ketik `/help` di bot untuk semua perintah.
+- `/export [yyyy-mm | all]` mengirim file CSV transaksi (default bulan ini). Sel teks yang diawali `= + - @` diberi tanda `'` agar tidak dieksekusi sebagai rumus spreadsheet.
+- Riwayat, ubah, hapus. Ketik `/help` di bot untuk semua perintah, atau baca [docs/panduan.md](docs/panduan.md) untuk panduan lengkap (format input, laporan, budget, rekening, export).
 
 ## Struktur
 
