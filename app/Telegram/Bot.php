@@ -8,6 +8,7 @@ use App\Models\TelegramUser;
 use App\Models\Transaction;
 use App\Models\User;
 use App\Reports\ReportFormatter;
+use App\Services\BudgetService;
 use App\Services\ReportService;
 use App\Services\Telegram\TelegramClient;
 use App\Services\TransactionService;
@@ -36,6 +37,7 @@ class Bot
         private readonly TransactionService $transactions,
         private readonly ReportService $reports,
         private readonly ReportFormatter $formatter,
+        private readonly BudgetService $budgets,
     ) {}
 
     public function handle(array $update): void
@@ -136,7 +138,7 @@ class Bot
             'balance' => $this->sendBalance($tu->user),
             'history' => $this->sendHistory($tu->user, max(1, (int) ($args ?: 1))),
             'categories' => $this->sendCategories(),
-            'budget' => $this->reply('Fitur budget belum tersedia.'),
+            'budget' => $this->onBudget($tu->user, $args),
             'report' => $this->sendReport($tu->user, $args),
             'ubah', 'edit' => $this->startEdit($tu, $args),
             'hapus', 'delete' => $this->startDelete($tu, $args),
@@ -291,14 +293,17 @@ class Bot
 
             if ($state['mode'] === 'edit') {
                 $tx = $this->transactions->find($tu->user, $state['transaction_id']);
+                $oldMonth = $tx->transaction_date->format('Y-m');
                 $tx = $this->transactions->update($tu->user, $tx, $state['draft']);
                 $this->reply("✏️ Transaksi diperbarui.\n\n".$this->describe($tx));
+                $this->sendBudgetAlerts($tu->user, [$oldMonth, $tx->transaction_date->format('Y-m')]);
 
                 return;
             }
 
             $tx = $this->transactions->create($tu->user, [...$state['draft'], 'source' => 'telegram']);
             $this->reply("✅ Tersimpan.\n\n".$this->describe($tx));
+            $this->sendBudgetAlerts($tu->user, [$tx->transaction_date->format('Y-m')]);
         } catch (ValidationException $e) {
             $this->reply("Gagal menyimpan:\n• ".e(implode("\n• ", $e->validator->errors()->all())));
         } catch (ModelNotFoundException|AuthorizationException) {
@@ -384,6 +389,100 @@ class Bot
             ->chunk(3)->map(fn ($row) => $row->values()->all())->values()->all();
 
         $this->reply($question, TelegramClient::keyboard($buttons));
+    }
+
+    // ---------------------------------------------------------------- budgets
+
+    /**
+     * /budget                      status this month
+     * /budget [yyyy-mm] 5jt        overall budget
+     * /budget [yyyy-mm] makanan 1,5jt
+     * /budget [yyyy-mm] hapus [makanan]
+     */
+    private function onBudget(User $user, string $args): void
+    {
+        $month = CarbonImmutable::today()->format('Y-m');
+        if (preg_match('/^(\d{4}-(?:0[1-9]|1[0-2]))(?:\s+|$)(.*)$/su', $args, $m)) {
+            [$month, $args] = [$m[1], trim($m[2])];
+        }
+
+        if ($args === '') {
+            $this->sendBudgetStatus($user, $month);
+
+            return;
+        }
+
+        $remove = (bool) preg_match('/^(hapus|delete)\b\s*(.*)$/iu', $args, $rm);
+        $rest = $remove ? trim($rm[2]) : $args;
+        $categoryId = $this->parser->parseCategory($rest, TransactionType::Expense);
+        $amount = $this->parser->parseAmount($rest);
+
+        // Anything left besides an amount must be a known expense category.
+        $leftover = trim(preg_replace('/[\d.,]+\s*(rb|ribu|k|jt|juta)?|rp\.?/iu', '', $rest));
+        if ($categoryId === null && $leftover !== '') {
+            $this->reply('Kategori pengeluaran tidak dikenal. Lihat /categories.');
+
+            return;
+        }
+
+        $label = $categoryId ? e(Category::find($categoryId)->name) : 'total';
+
+        if ($remove) {
+            $removed = $this->budgets->remove($user, $month, $categoryId);
+            $this->reply($removed ? "Budget {$label} {$month} dihapus." : "Tidak ada budget {$label} untuk {$month}.");
+
+            return;
+        }
+
+        if ($amount === null) {
+            $this->reply("Format:\n<code>/budget 5jt</code> – budget total bulan ini\n<code>/budget makanan 1,5jt</code> – budget per kategori\n<code>/budget 2027-01 5jt</code> – bulan tertentu\n<code>/budget hapus makanan</code> – hapus budget");
+
+            return;
+        }
+
+        try {
+            $this->budgets->set($user, $month, $amount, $categoryId);
+        } catch (ValidationException $e) {
+            $this->reply("Gagal menyimpan budget:\n• ".e(implode("\n• ", $e->validator->errors()->all())));
+
+            return;
+        }
+
+        $this->reply('✅ Budget '.$label.' '.$month.' diatur ke <b>'.ReportFormatter::rupiah($amount).'</b>.');
+        $this->sendBudgetStatus($user, $month);
+        $this->sendBudgetAlerts($user, [$month]);
+    }
+
+    private function sendBudgetStatus(User $user, string $month): void
+    {
+        $title = ucfirst(CarbonImmutable::createFromFormat('!Y-m', $month)->locale('id')->translatedFormat('F Y'));
+        $rows = $this->budgets->status($user, $month);
+        if ($rows->isEmpty()) {
+            $this->reply("Belum ada budget untuk {$title}.\nAtur dengan <code>/budget 5jt</code> atau <code>/budget makanan 1,5jt</code>.");
+
+            return;
+        }
+
+        $lines = ["<b>Budget {$title}</b>", ''];
+        foreach ($rows as $r) {
+            $bar = str_repeat('▓', min(10, intdiv($r['percent'], 10))).str_repeat('░', max(0, 10 - intdiv($r['percent'], 10)));
+            $flag = $r['percent'] >= 100 ? ' 🚨' : ($r['percent'] >= 80 ? ' ⚠️' : '');
+            $lines[] = '<b>'.e($r['label']).'</b>'.$flag;
+            $lines[] = $bar.' '.$r['percent'].'%';
+            $lines[] = ReportFormatter::rupiah($r['spent']).' / '.ReportFormatter::rupiah($r['budget']->amount)
+                .($r['remaining'] >= 0 ? ' · sisa '.ReportFormatter::rupiah($r['remaining']) : ' · lebih '.ReportFormatter::rupiah(-$r['remaining']));
+            $lines[] = '';
+        }
+
+        $this->reply(rtrim(implode("\n", $lines)));
+    }
+
+    /** @param  list<string>  $months */
+    private function sendBudgetAlerts(User $user, array $months): void
+    {
+        foreach ($this->budgets->newNotifications($user, $months) as $text) {
+            $this->reply($text);
+        }
     }
 
     // ---------------------------------------------------------------- read-only replies

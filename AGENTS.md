@@ -41,6 +41,7 @@ Test memakai database `finance_test`. Wajib `-e DB_DATABASE=finance_test`: env c
 - Service compose `bot` menjalankan `php artisan telegram:poll` (long polling, tanpa port publik). Offset disimpan di `settings` (`telegram.offset`) **sebelum** update diproses: crash melewatkan satu pesan, bukan menyimpan transaksi dua kali.
 - `App\Telegram\Bot`: allowlist `TELEGRAM_ALLOWED_IDS`, rate limit 30 pesan/menit, perintah (`/start` `/help` `/add` `/today` `/week` `/month` `/balance` `/history` `/categories` `/budget` `/report` `/ubah` `/hapus` `/batal`), draft transaksi di `telegram_users.state`, konfirmasi lewat tombol inline sebelum menyimpan.
 - `App\Telegram\MessageParser`: parser berbasis aturan (nominal `25000`/`25.000`/`25rb`/`6,5jt`, jenis, kategori + sinonim, tanggal `kemarin`/`tgl 1/12`/`28 november`, pertanyaan periode). Tambah sinonim kategori di konstanta `SYNONYMS`.
+- Budget: `App\Services\BudgetService` (total atau per kategori pengeluaran, per bulan). `/budget`, `/budget 5jt`, `/budget makanan 1,5jt`, `/budget 2027-01 …`, `/budget hapus [kategori]`. Notifikasi 80% dan 100% dikirim sekali per budget setelah transaksi disimpan/diubah (tabel `budget_notifications`); mengubah nominal budget mengaktifkan ulang notifikasinya.
 - User pertama kali chat (dan ada di allowlist) otomatis dibuatkan `User` + `TelegramUser`.
 
 ## Catatan test
