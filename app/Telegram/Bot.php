@@ -31,6 +31,8 @@ class Bot
 {
     public const RATE_LIMIT_PER_MINUTE = 30;
 
+    private const ACCOUNT_USAGE = "<code>/rekening tambah Jago 500rb</code> – rekening baru (saldo awal opsional)\n<code>/rekening saldo BCA 5jt</code> – atur saldo rekening sekarang\n<code>/rekening hapus Jago</code> – hapus rekening tanpa transaksi\n<code>/saldo</code> – lihat semua saldo (tersembunyi sampai ditekan)";
+
     /** How long /saldo stays visible after "Tampilkan". */
     public const BALANCE_REVEAL_SECONDS = 30;
 
@@ -483,12 +485,13 @@ class Bot
     private function onAccount(User $user, string $args): void
     {
         if ($args === '') {
-            $this->sendBalance($user);
+            $names = $this->accounts->names($user);
+            $this->reply('<b>Rekening</b>: '.e(implode(', ', $names)).".\n\n".self::ACCOUNT_USAGE);
 
             return;
         }
         if (! preg_match('/^(tambah|add|saldo|hapus|delete)\s+(.+)$/isu', $args, $m)) {
-            $this->reply("Format:\n<code>/rekening tambah Jago 500rb</code> – rekening baru (saldo awal opsional)\n<code>/rekening saldo BCA 5jt</code> – atur saldo rekening sekarang\n<code>/rekening hapus Jago</code> – hapus rekening tanpa transaksi\n<code>/saldo</code> – lihat semua saldo");
+            $this->reply("Format:\n".self::ACCOUNT_USAGE);
 
             return;
         }
@@ -713,7 +716,7 @@ class Bot
             $this->telegram->editMessageText($this->chatId, $messageId, $this->balanceText($user),
                 TelegramClient::keyboard([[['text' => '🙈 Sembunyikan', 'callback_data' => 'bal:hide']]]));
             DB::table('balance_reveals')->upsert(
-                [['chat_id' => $this->chatId, 'message_id' => $messageId, 'hide_at' => now()->addSeconds(self::BALANCE_REVEAL_SECONDS)]],
+                [['chat_id' => $this->chatId, 'message_id' => $messageId, 'hide_at' => now()->addSeconds(self::BALANCE_REVEAL_SECONDS)->toIso8601String()]],
                 ['chat_id', 'message_id'], ['hide_at'],
             );
         } elseif ($data === 'bal:hide') {
@@ -726,7 +729,7 @@ class Bot
     /** Re-mask every revealed balance whose time is up. Called by the poll loop. */
     public function hideExpiredBalances(): int
     {
-        $due = DB::table('balance_reveals')->where('hide_at', '<=', now())->get();
+        $due = DB::table('balance_reveals')->where('hide_at', '<=', now()->toIso8601String())->get();
         foreach ($due as $row) {
             try {
                 $this->telegram->editMessageText($row->chat_id, $row->message_id, $this->maskedBalanceText(),
