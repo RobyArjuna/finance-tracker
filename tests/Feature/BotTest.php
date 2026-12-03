@@ -127,7 +127,7 @@ class BotTest extends TestCase
 
     public function test_stale_confirm_button_does_not_act_on_a_newer_draft(): void
     {
-        $this->send('pengeluaran 20000 makan');
+        $this->send('pengeluaran 20000 makan bca');
         $this->tap('ok');
         $id = Transaction::sole()->id;
 
@@ -155,7 +155,7 @@ class BotTest extends TestCase
 
     public function test_full_message_asks_for_confirmation_then_saves(): void
     {
-        $this->send('Pengeluaran 25000 makan siang kategori makanan');
+        $this->send('Pengeluaran 25000 makan siang kategori makanan dari bca');
 
         $this->assertStringContainsString('Simpan transaksi ini?', $this->lastReply());
         $this->assertStringContainsString('Rp 25.000', $this->lastReply());
@@ -177,7 +177,7 @@ class BotTest extends TestCase
 
     public function test_double_tap_on_save_stores_once(): void
     {
-        $this->send('Pemasukan 6500000 gaji');
+        $this->send('Pemasukan 6500000 gaji ke mandiri');
         $this->tap('ok');
         $this->tap('ok');
 
@@ -187,7 +187,7 @@ class BotTest extends TestCase
 
     public function test_cancel(): void
     {
-        $this->send('Pengeluaran 50000 bensin transportasi');
+        $this->send('Pengeluaran 50000 bensin transportasi bca');
         $this->tap('cancel');
         $this->tap('ok');
 
@@ -196,7 +196,7 @@ class BotTest extends TestCase
 
     public function test_missing_amount_and_category_are_asked(): void
     {
-        $this->send('pengeluaran sesuatu');
+        $this->send('pengeluaran sesuatu bca');
         $this->assertStringContainsString('Berapa nominalnya', $this->lastReply());
 
         $this->send('dua puluh');
@@ -218,7 +218,7 @@ class BotTest extends TestCase
 
     public function test_missing_type_is_asked(): void
     {
-        $this->send('100000 sesuatu');
+        $this->send('100000 sesuatu bca');
         $this->assertSame(['type:income', 'type:expense'], $this->lastKeyboard());
 
         $this->tap('type:income');
@@ -231,7 +231,7 @@ class BotTest extends TestCase
 
     public function test_tampered_category_callback_is_rejected_by_validation(): void
     {
-        $this->send('pengeluaran 10000 sesuatu');
+        $this->send('pengeluaran 10000 sesuatu bca');
         $this->tap('cat:'.$this->catId('income', 'Gaji')); // not offered for expenses
         $this->tap('ok');
 
@@ -241,7 +241,7 @@ class BotTest extends TestCase
 
     public function test_historical_date_goes_to_its_week(): void
     {
-        $this->send('pengeluaran 20000 makan tgl 29/11');
+        $this->send('pengeluaran 20000 makan tgl 29/11 bca');
         $this->tap('ok');
 
         $this->assertSame('WEEK 00', Transaction::sole()->weeklyPeriod->label());
@@ -251,7 +251,7 @@ class BotTest extends TestCase
 
     public function test_edit_and_delete(): void
     {
-        $this->send('pengeluaran 20000 makan');
+        $this->send('pengeluaran 20000 makan bca');
         $this->tap('ok');
         $id = Transaction::sole()->id;
 
@@ -271,7 +271,7 @@ class BotTest extends TestCase
     public function test_cannot_touch_another_users_transaction(): void
     {
         config(['services.telegram.allowed_ids' => [self::OWNER, 2002]]);
-        $this->send('pengeluaran 20000 makan');
+        $this->send('pengeluaran 20000 makan bca');
         $this->tap('ok');
         $id = Transaction::sole()->id;
 
@@ -281,13 +281,84 @@ class BotTest extends TestCase
         $this->assertSame(1, Transaction::count());
     }
 
+    // --- accounts ---
+
+    public function test_account_is_asked_when_missing_and_chosen_by_button(): void
+    {
+        $this->send('pengeluaran 20000 makan');
+        $this->assertStringContainsString('rekening mana', $this->lastReply());
+        $this->assertContains('acc:new', $this->lastKeyboard());
+
+        $mandiri = \App\Models\Account::where('name', 'Mandiri')->sole();
+        $this->tap('acc:'.$mandiri->id);
+        $this->assertStringContainsString('Simpan transaksi ini?', $this->lastReply());
+        $this->assertStringContainsString('Mandiri', $this->lastReply());
+
+        $this->tap('ok');
+        $this->assertSame($mandiri->id, Transaction::sole()->account_id);
+    }
+
+    public function test_account_can_be_typed_in_a_reply_or_created_on_the_fly(): void
+    {
+        $this->send('pengeluaran 20000 makan');
+        $this->send('shopee');
+        $this->assertStringContainsString('Simpan transaksi ini?', $this->lastReply());
+
+        $this->send('/batal');
+        $this->send('pemasukan 100000 hadiah');
+        $this->tap('acc:new');
+        $this->send('Dana');
+        $this->assertStringContainsString('Simpan transaksi ini?', $this->lastReply());
+        $this->tap('ok');
+
+        $dana = \App\Models\Account::where('name', 'Dana')->sole();
+        $this->assertSame($dana->id, Transaction::sole()->account_id);
+    }
+
+    public function test_another_users_account_button_is_ignored(): void
+    {
+        config(['services.telegram.allowed_ids' => [self::OWNER, 2002]]);
+        $this->send('hai', from: 2002);
+        $foreign = \App\Models\Account::where('user_id', TelegramUser::where('telegram_id', 2002)->sole()->user_id)->first();
+
+        $this->send('pengeluaran 20000 makan');
+        $this->tap('acc:'.$foreign->id);
+        $this->tap('ok');
+
+        $this->assertSame(0, Transaction::count());
+    }
+
+    public function test_saldo_and_rekening_commands(): void
+    {
+        $this->send('/rekening');
+        $this->assertStringContainsString('BCA', $this->lastReply());
+
+        $this->send('/rekening tambah Dana 50rb');
+        $this->send('/rekening saldo bca 1jt');
+        $this->send('pengeluaran 25000 makan bca');
+        $this->tap('ok');
+        $this->send('pemasukan 500000 gaji ke dana');
+        $this->tap('ok');
+
+        $this->send('/saldo');
+        $reply = $this->lastReply();
+        $this->assertStringContainsString('BCA: <b>Rp 975.000</b>', $reply);
+        $this->assertStringContainsString('Dana: <b>Rp 550.000</b>', $reply);
+        $this->assertStringContainsString('Total: <b>Rp 1.525.000</b>', $reply);
+
+        $this->send('/rekening hapus bca');
+        $this->assertStringContainsString('tidak bisa', mb_strtolower($this->lastReply()));
+        $this->send('/rekening hapus mandiri');
+        $this->assertNull(\App\Models\Account::where('name', 'Mandiri')->first());
+    }
+
     // --- read-only commands and questions ---
 
     public function test_commands_respond(): void
     {
-        $this->send('pemasukan 6500000 gaji');
+        $this->send('pemasukan 6500000 gaji ke bca');
         $this->tap('ok');
-        $this->send('pengeluaran 25000 makan siang');
+        $this->send('pengeluaran 25000 makan siang bca');
         $this->tap('ok');
 
         $this->send('/start');
@@ -306,8 +377,8 @@ class BotTest extends TestCase
         $this->send('/month');
         $this->assertStringContainsString('Desember 2026', $this->lastReply());
 
-        $this->send('/balance');
-        $this->assertStringContainsString('Saldo: <b>Rp 6.475.000</b>', $this->lastReply());
+        $this->send('/saldo');
+        $this->assertStringContainsString('Total: <b>Rp 6.475.000</b>', $this->lastReply());
 
         $this->send('/history');
         $this->assertStringContainsString('makan siang', $this->lastReply());
@@ -327,7 +398,7 @@ class BotTest extends TestCase
 
     public function test_natural_language_questions(): void
     {
-        $this->send('pengeluaran 25000 makan siang');
+        $this->send('pengeluaran 25000 makan siang bca');
         $this->tap('ok');
 
         $this->send('Berapa pengeluaran saya minggu ini?');

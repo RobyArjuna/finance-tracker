@@ -23,12 +23,15 @@ class TransactionServiceTest extends TestCase
 
     private User $user;
 
+    private int $accountId;
+
     protected function setUp(): void
     {
         parent::setUp();
         (new CategorySeeder)->run();
         $this->service = app(TransactionService::class);
         $this->user = User::factory()->create();
+        $this->accountId = $this->user->accounts()->create(['name' => 'BCA'])->id;
     }
 
     private function categoryId(string $type, string $name): int
@@ -41,6 +44,7 @@ class TransactionServiceTest extends TestCase
         return $this->service->create($this->user, [
             'type' => 'expense',
             'category_id' => $this->categoryId('expense', 'Makanan'),
+            'account_id' => $this->accountId,
             'amount' => 25000,
             'transaction_date' => '2026-12-03',
             'description' => 'makan siang',
@@ -53,6 +57,7 @@ class TransactionServiceTest extends TestCase
         return $this->service->create($this->user, [
             'type' => 'income',
             'category_id' => $this->categoryId('income', 'Gaji'),
+            'account_id' => $this->accountId,
             'amount' => 6500000,
             'transaction_date' => '2026-12-01',
             'description' => 'gaji',
@@ -113,6 +118,47 @@ class TransactionServiceTest extends TestCase
             $this->assertArrayHasKey($field, $e->errors());
         }
         $this->assertSame(0, Transaction::count());
+    }
+
+    public function test_account_is_required_and_must_be_the_users_own(): void
+    {
+        $other = User::factory()->create()->accounts()->create(['name' => 'BCA']);
+
+        foreach ([null, 999999, $other->id] as $bad) {
+            try {
+                $this->expense(['account_id' => $bad]);
+                $this->fail('Accepted account '.json_encode($bad));
+            } catch (ValidationException $e) {
+                $this->assertArrayHasKey('account_id', $e->errors());
+            }
+        }
+        $this->assertSame(0, Transaction::count());
+    }
+
+    public function test_update_can_move_a_transaction_to_another_account(): void
+    {
+        $mandiri = $this->user->accounts()->create(['name' => 'Mandiri']);
+        $tx = $this->expense();
+
+        $this->service->update($this->user, $tx, ['account_id' => $mandiri->id]);
+
+        $this->assertSame($mandiri->id, $tx->fresh()->account_id);
+    }
+
+    public function test_legacy_transaction_without_account_needs_one_on_edit(): void
+    {
+        $tx = $this->expense();
+        $tx->forceFill(['account_id' => null])->saveQuietly();
+
+        try {
+            $this->service->update($this->user, $tx->fresh(), ['amount' => 1000]);
+            $this->fail('Expected validation to fail');
+        } catch (ValidationException $e) {
+            $this->assertArrayHasKey('account_id', $e->errors());
+        }
+
+        $this->service->update($this->user, $tx->fresh(), ['amount' => 1000, 'account_id' => $this->accountId]);
+        $this->assertSame($this->accountId, $tx->fresh()->account_id);
     }
 
     public function test_category_must_match_the_transaction_type(): void

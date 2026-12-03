@@ -48,12 +48,19 @@ class MessageParser
 
     public function __construct(private readonly WeeklyPeriodService $periods) {}
 
-    public function parse(string $text, ?CarbonImmutable $today = null): ParsedMessage
+    /** @param  array<int, string>  $accounts  the user's accounts, id => name */
+    public function parse(string $text, ?CarbonImmutable $today = null, array $accounts = []): ParsedMessage
     {
         $today ??= CarbonImmutable::today();
         $lower = mb_strtolower(trim($text));
 
-        return $this->parseQuery($lower, $today) ?? $this->parseTransaction($lower, $today);
+        return $this->parseQuery($lower, $today) ?? $this->parseTransaction($lower, $today, $accounts);
+    }
+
+    /** Account only, e.g. a reply to "Dari/ke rekening mana?". @param  array<int, string>  $accounts */
+    public function parseAccount(string $text, array $accounts): ?int
+    {
+        return $this->extractAccount(' '.mb_strtolower(trim($text)).' ', $accounts)[0];
     }
 
     /** Amount only, e.g. a reply to "Berapa nominalnya?". */
@@ -108,11 +115,13 @@ class MessageParser
         return $q;
     }
 
-    private function parseTransaction(string $t, CarbonImmutable $today): ParsedMessage
+    private function parseTransaction(string $t, CarbonImmutable $today, array $accounts): ParsedMessage
     {
         $p = new ParsedMessage('transaction');
         $rest = ' '.$t.' ';
 
+        // First, so digits in an account name are never read as an amount or date.
+        [$p->accountId, $rest] = $this->extractAccount($rest, $accounts);
         [$p->date, $rest] = $this->extractDate($rest, $today);
         [$p->amount, $p->amountInvalid, $rest] = $this->extractAmount($rest, withRest: true);
 
@@ -143,6 +152,27 @@ class MessageParser
         $p->description = $description !== '' ? mb_substr($description, 0, 255) : null;
 
         return $p;
+    }
+
+    /**
+     * Finds an account name (longest first), with an optional "dari/ke/via/..." before it.
+     *
+     * @param  array<int, string>  $accounts
+     * @return array{0: ?int, 1: string} account id, remaining text
+     */
+    private function extractAccount(string $t, array $accounts): array
+    {
+        uasort($accounts, fn (string $a, string $b) => mb_strlen($b) <=> mb_strlen($a));
+
+        foreach ($accounts as $id => $name) {
+            $n = preg_quote(mb_strtolower($name), '/');
+            $pattern = "/\s(?:(?:dari|ke|via|lewat|pakai|pake|rekening|rek)\s+)?{$n}(?=\s)/u";
+            if (preg_match($pattern, $t)) {
+                return [(int) $id, preg_replace($pattern, ' ', $t, 1)];
+            }
+        }
+
+        return [null, $t];
     }
 
     /** @return array{0: ?int, 1: bool, 2?: string} amount, invalid flag, remaining text */

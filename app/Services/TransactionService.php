@@ -25,7 +25,7 @@ class TransactionService
 
     public function create(User $user, array $input): Transaction
     {
-        $data = $this->validate($input, partial: false);
+        $data = $this->validate($user, $input, partial: false);
 
         return $user->transactions()->create($data)->load('category', 'weeklyPeriod');
     }
@@ -38,11 +38,12 @@ class TransactionService
         $current = [
             'type' => $transaction->type->value,
             'category_id' => $transaction->category_id,
+            'account_id' => $transaction->account_id,
             'amount' => $transaction->amount,
             'transaction_date' => $transaction->transaction_date->toDateString(),
             'description' => $transaction->description,
         ];
-        $data = $this->validate([...$current, ...$input], partial: true);
+        $data = $this->validate($user, [...$current, ...$input], partial: true);
 
         $transaction->update($data);
 
@@ -57,7 +58,7 @@ class TransactionService
 
     public function find(User $user, int $id): Transaction
     {
-        return $user->transactions()->with('category', 'weeklyPeriod')->findOrFail($id);
+        return $user->transactions()->with('category', 'weeklyPeriod', 'account')->findOrFail($id);
     }
 
     /**
@@ -111,11 +112,11 @@ class TransactionService
     public function paginate(User $user, array $filters = [], int $perPage = 10, int $page = 1): LengthAwarePaginator
     {
         return $this->query($user, $filters)
-            ->with('category', 'weeklyPeriod')
+            ->with('category', 'weeklyPeriod', 'account')
             ->paginate(perPage: min(max($perPage, 1), 50), page: max($page, 1));
     }
 
-    private function validate(array $input, bool $partial): array
+    private function validate(User $user, array $input, bool $partial): array
     {
         $type = $input['type'] ?? null;
         $type = $type instanceof TransactionType ? $type->value : $type;
@@ -128,12 +129,15 @@ class TransactionService
                     ->where('type', is_string($type) ? $type : null)
                     ->where('is_active', true),
             ],
+            'account_id' => ['required', 'integer', Rule::exists('accounts', 'id')->where('user_id', $user->id)],
             'amount' => ['required', 'integer', 'min:1', 'max:'.self::MAX_AMOUNT],
             'transaction_date' => ['required', 'date_format:Y-m-d'],
             'description' => ['nullable', 'string', 'max:255'],
             'source' => [$partial ? 'prohibited' : 'sometimes', 'string', 'max:20'],
         ], [
             'category_id.exists' => 'Kategori tidak cocok dengan jenis transaksi atau tidak aktif.',
+            'account_id.required' => 'Rekening harus dipilih.',
+            'account_id.exists' => 'Rekening tidak ditemukan.',
         ])->validate();
 
         $data['amount'] = (int) $data['amount'];

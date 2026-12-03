@@ -32,6 +32,23 @@ class MessageParserTest extends TestCase
         return Category::where(['type' => $type, 'name' => $name])->sole()->id;
     }
 
+    public function test_account_is_extracted_and_removed_from_the_description(): void
+    {
+        $accounts = [1 => 'BCA', 2 => 'Mandiri', 3 => 'Shopee Pay', 4 => 'Shopee'];
+
+        foreach ([
+            'pengeluaran 25000 makan siang dari bca' => [1, 'makan siang'],
+            'pemasukan 6500000 gaji ke mandiri' => [2, null],
+            'pengeluaran 30000 kopi shopee pay' => [3, 'kopi'],
+            'pengeluaran 30000 kopi via shopee' => [4, 'kopi'],
+            'pengeluaran 30000 kopi' => [null, 'kopi'],
+        ] as $text => [$id, $desc]) {
+            $p = $this->parser->parse($text, $this->today, $accounts);
+            $this->assertSame($id, $p->accountId, $text);
+            $this->assertSame($desc, $p->description, $text);
+        }
+    }
+
     public static function transactions(): array
     {
         return [

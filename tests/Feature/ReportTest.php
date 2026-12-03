@@ -24,11 +24,14 @@ class ReportTest extends TestCase
 
     private User $user;
 
+    private int $accountId;
+
     protected function setUp(): void
     {
         parent::setUp();
         (new CategorySeeder)->run();
         $this->user = User::factory()->create();
+        $this->accountId = $this->user->accounts()->create(['name' => 'BCA'])->id;
         config(['services.telegram.token' => 'TEST-TOKEN', 'services.telegram.allowed_ids' => [42]]);
         $this->app->forgetInstance(\App\Services\Telegram\TelegramClient::class);
     }
@@ -48,6 +51,7 @@ class ReportTest extends TestCase
         app(TransactionService::class)->create($this->user, [
             'type' => $type,
             'category_id' => Category::where(['type' => $type, 'name' => $category])->sole()->id,
+            'account_id' => $this->accountId,
             'amount' => $amount,
             'transaction_date' => $date,
             'description' => $description,
