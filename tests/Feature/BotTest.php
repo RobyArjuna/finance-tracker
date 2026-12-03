@@ -46,12 +46,26 @@ class BotTest extends TestCase
         ]);
     }
 
+    /** 'ok' taps the most recent "Simpan" button (with its nonce). */
     private function tap(string $data, int $from = self::OWNER): void
     {
+        if ($data === 'ok') {
+            $data = $this->latestOkButton() ?? 'ok:none';
+        }
+
         app(Bot::class)->handle([
             'update_id' => ++$this->updateId,
-            'callback_query' => ['id' => 'cb'.$this->updateId, 'from' => ['id' => $from], 'data' => $data, 'message' => ['chat' => ['id' => $from]]],
+            'callback_query' => ['id' => 'cb'.$this->updateId, 'from' => ['id' => $from], 'data' => $data, 'message' => ['chat' => ['id' => $from, 'type' => 'private']]],
         ]);
+    }
+
+    private function latestOkButton(): ?string
+    {
+        return collect(Http::recorded())->map(fn ($p) => $p[0])
+            ->filter(fn (Request $r) => str_ends_with($r->url(), '/sendMessage'))
+            ->flatMap(fn (Request $r) => collect($r['reply_markup']['inline_keyboard'] ?? [])->flatten(1)->pluck('callback_data'))
+            ->filter(fn ($d) => str_starts_with($d, 'ok:'))
+            ->last();
     }
 
     /** Text of the last sendMessage call. */
@@ -91,6 +105,42 @@ class BotTest extends TestCase
         $this->assertSame(0, Transaction::count());
     }
 
+    public function test_denial_reply_is_rate_limited(): void
+    {
+        for ($i = 0; $i < 5; $i++) {
+            $this->send('halo', from: 666);
+        }
+
+        $sent = collect(Http::recorded())->filter(fn ($p) => str_ends_with($p[0]->url(), '/sendMessage'))->count();
+        $this->assertSame(1, $sent);
+    }
+
+    public function test_group_chats_are_ignored(): void
+    {
+        app(Bot::class)->handle(['update_id' => 1, 'message' => [
+            'from' => ['id' => self::OWNER], 'chat' => ['id' => -100123, 'type' => 'group'], 'text' => '/balance',
+        ]]);
+
+        Http::assertNothingSent();
+        $this->assertSame(0, TelegramUser::count());
+    }
+
+    public function test_stale_confirm_button_does_not_act_on_a_newer_draft(): void
+    {
+        $this->send('pengeluaran 20000 makan');
+        $this->tap('ok');
+        $id = Transaction::sole()->id;
+
+        $this->send("/ubah {$id} 30000");
+        $staleEdit = $this->latestOkButton();
+        $this->send("/hapus {$id}");
+
+        $this->tap($staleEdit);
+
+        $this->assertStringContainsString('kedaluwarsa', $this->lastReply());
+        $this->assertSame(20000, Transaction::sole()->amount);
+    }
+
     public function test_rate_limit(): void
     {
         for ($i = 0; $i < Bot::RATE_LIMIT_PER_MINUTE + 5; $i++) {
@@ -109,7 +159,8 @@ class BotTest extends TestCase
 
         $this->assertStringContainsString('Simpan transaksi ini?', $this->lastReply());
         $this->assertStringContainsString('Rp 25.000', $this->lastReply());
-        $this->assertSame(['ok', 'cancel'], $this->lastKeyboard());
+        $this->assertMatchesRegularExpression('/^ok:\w{12}$/', $this->lastKeyboard()[0]);
+        $this->assertSame('cancel', $this->lastKeyboard()[1]);
         $this->assertSame(0, Transaction::count(), 'nothing is saved before confirmation');
 
         $this->tap('ok');

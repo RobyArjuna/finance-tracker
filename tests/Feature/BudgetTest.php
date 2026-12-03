@@ -168,15 +168,34 @@ class BudgetTest extends TestCase
     private function send(string $text): void
     {
         app(Bot::class)->handle(['update_id' => ++$this->updateId, 'message' => [
-            'from' => ['id' => 7, 'first_name' => 'R'], 'chat' => ['id' => 7], 'text' => $text,
+            'from' => ['id' => 7, 'first_name' => 'R'], 'chat' => ['id' => 7, 'type' => 'private'], 'text' => $text,
         ]]);
     }
 
     private function tapOk(): void
     {
+        $ok = collect(Http::recorded())->map(fn ($p) => $p[0])
+            ->filter(fn (Request $r) => str_ends_with($r->url(), '/sendMessage'))
+            ->flatMap(fn (Request $r) => collect($r['reply_markup']['inline_keyboard'] ?? [])->flatten(1)->pluck('callback_data'))
+            ->filter(fn ($d) => str_starts_with($d, 'ok:'))->last();
+
         app(Bot::class)->handle(['update_id' => ++$this->updateId, 'callback_query' => [
-            'id' => 'x', 'from' => ['id' => 7], 'data' => 'ok', 'message' => ['chat' => ['id' => 7]],
+            'id' => 'x', 'from' => ['id' => 7], 'data' => $ok, 'message' => ['chat' => ['id' => 7, 'type' => 'private']],
         ]]);
+    }
+
+    public function test_alert_is_recorded_only_after_delivery(): void
+    {
+        $this->budgets->set($this->user, '2026-12', 100000);
+        $this->spend(90000, '2026-12-01');
+
+        $pending = $this->budgets->pendingNotifications($this->user, ['2026-12']);
+        $this->assertCount(1, $pending);
+        $this->assertSame(0, BudgetNotification::count(), 'a failed send leaves the alert pending');
+        $this->assertCount(1, $this->budgets->pendingNotifications($this->user, ['2026-12']));
+
+        ($pending[0]['record'])();
+        $this->assertSame([], $this->budgets->pendingNotifications($this->user, ['2026-12']));
     }
 
     /** @return list<string> */

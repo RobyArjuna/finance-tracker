@@ -29,8 +29,18 @@ class ReportTest extends TestCase
         parent::setUp();
         (new CategorySeeder)->run();
         $this->user = User::factory()->create();
-        config(['services.telegram.token' => 'TEST-TOKEN']);
+        config(['services.telegram.token' => 'TEST-TOKEN', 'services.telegram.allowed_ids' => [42]]);
         $this->app->forgetInstance(\App\Services\Telegram\TelegramClient::class);
+    }
+
+    public function test_users_removed_from_the_allowlist_get_no_report(): void
+    {
+        $this->recipient();
+        config(['services.telegram.allowed_ids' => [99]]);
+        Http::fake();
+
+        $this->assertSame(['sent' => 0, 'skipped' => 0, 'failed' => 0], app(WeeklyReportSender::class)->send(1));
+        Http::assertNothingSent();
     }
 
     private function add(string $type, string $category, int $amount, string $date, ?string $description = null): void

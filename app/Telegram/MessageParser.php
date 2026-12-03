@@ -76,6 +76,11 @@ class MessageParser
         if (! $isQuestion) {
             return null;
         }
+        // A message with an amount is a transaction ("pengeluaran 50rb top up saldo"), not a question.
+        [$amount, $invalid] = $this->extractAmount(' '.preg_replace('/\b(?:week|minggu\s+ke)[\s-]*-?\d{1,3}\b/u', ' ', $t).' ');
+        if ($amount !== null || $invalid) {
+            return null;
+        }
 
         $q = new ParsedMessage('query');
 
@@ -164,14 +169,15 @@ class MessageParser
             default => 1,
         };
 
-        if (preg_match('/^\d{1,3}(?:[.,]\d{3})+$/', $number)) {
+        // Without a suffix "1.250.000" groups thousands; with one, the separator is a decimal ("1,250jt" = 1.25 juta).
+        if ($multiplier === 1 && preg_match('/^\d{1,3}(?:[.,]\d{3})+$/', $number)) {
             $digits = preg_replace('/\D/', '', $number);
 
-            return strlen($digits) > 15 ? null : (int) $digits * $multiplier;
+            return strlen($digits) > 15 ? null : (int) $digits;
         }
 
         $parts = preg_split('/[.,]/', $number);
-        if (strlen($parts[0]) > 15) {
+        if (count($parts) > 2 || strlen($parts[0]) > 15 || strlen($parts[1] ?? '') > 6) {
             return null;
         }
         $whole = (int) $parts[0] * $multiplier;
@@ -198,9 +204,16 @@ class MessageParser
         foreach ($rules as $pattern => $toParts) {
             if (preg_match($pattern, $t, $m)) {
                 [$y, $mo, $d] = $toParts($m);
-                $y = $y === null || $y === '' ? $today->year : ((int) $y < 100 ? 2000 + (int) $y : (int) $y);
+                $noYear = $y === null || $y === '';
+                $y = $noYear ? $today->year : ((int) $y < 100 ? 2000 + (int) $y : (int) $y);
                 if (checkdate((int) $mo, (int) $d, (int) $y)) {
-                    return [CarbonImmutable::create((int) $y, (int) $mo, (int) $d), preg_replace($pattern, ' ', $t, 1)];
+                    $date = CarbonImmutable::create((int) $y, (int) $mo, (int) $d);
+                    // "tgl 28/12" typed on 2 Jan means last December, not eleven months ahead.
+                    if ($noYear && $date->gt($today->addMonths(3))) {
+                        $date = $date->subYear();
+                    }
+
+                    return [$date, preg_replace($pattern, ' ', $t, 1)];
                 }
             }
         }

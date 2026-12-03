@@ -5,7 +5,8 @@ APP=/opt/finance/app
 mkdir -p "$APP"
 cd "$APP"
 
-# Replace code, keep .env (secrets live only on the server).
+# Replace code, keep .env (secrets live only on the server). Check the archive first: never wipe for a bad upload.
+tar -tzf /tmp/finance-src.tgz ./compose.yaml ./artisan >/dev/null
 find . -mindepth 1 -maxdepth 1 ! -name .env -exec rm -rf {} +
 tar -xzf /tmp/finance-src.tgz -C "$APP"
 rm -f /tmp/finance-src.tgz
@@ -26,8 +27,10 @@ if ! grep -q '^APP_KEY=base64:' .env; then
 fi
 
 sudo docker compose up -d --wait postgres
+sudo bash scripts/backup.sh # snapshot before migrations
 sudo docker compose run --rm -T scheduler sh -c 'php artisan migrate --force && php artisan db:seed --force'
 sudo docker compose up -d
+sudo docker image prune -f >/dev/null # drop the previous build
 sudo docker compose ps --format 'table {{.Service}}\t{{.Status}}'
 
 if [ "${1:-}" = "--test" ]; then
