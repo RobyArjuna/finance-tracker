@@ -19,24 +19,43 @@ Batasan keamanan: siapa pun yang bisa mendorong kode ke `main` (atau memegang ke
 
 ## Pasang sekali
 
-Sudah dilakukan di server: skrip `/opt/finance/ci-deploy.sh` dan baris key di `authorized_keys`. Private key ada di PC (`~\.ssh\finance-ci-deploy`), bukan di repo.
+**Status:** sudah terpasang dan terverifikasi pada 3 Des 2026. Repo: `RobyArjuna/finance-tracker` (private). Push pertama ke `main` menjalankan `test` (49 detik) lalu `deploy`, dan `bot`/`scheduler` di server ter-recreate dari kode baru.
 
-1. Buat repo **private** di GitHub, lalu dorong:
+Yang sudah ada:
+- Server: skrip `/opt/finance/ci-deploy.sh` dan baris key `finance-ci-deploy` di `~/.ssh/authorized_keys`. Private key ada di PC (`~\.ssh\finance-ci-deploy`), bukan di repo; known_hosts di `~\.ssh\finance-ci-known_hosts`.
+- GitHub: tiga secret repo `DEPLOY_HOST`, `DEPLOY_SSH_KEY`, `DEPLOY_KNOWN_HOSTS`. Environment `production` dibuat otomatis oleh GitHub saat job `deploy` pertama jalan.
+
+Langkah untuk memasang ulang atau di repo baru (PowerShell, dari folder repo):
+
+1. Login dan buat repo **private**:
 
    ```powershell
    gh auth login
    gh repo create finance-tracker --private --source . --push
    ```
 
-2. Isi tiga secret (environment `production`; buat dulu di Settings → Environments, atau pakai secret repo biasa):
+2. Isi tiga secret. Di PowerShell operator `<` tidak ada, pakai pipe:
 
    ```powershell
    gh secret set DEPLOY_HOST --body 129.221.177.215
-   gh secret set DEPLOY_SSH_KEY < "$HOME\.ssh\finance-ci-deploy"
-   gh secret set DEPLOY_KNOWN_HOSTS < "$HOME\.ssh\finance-ci-known_hosts"
+   Get-Content -Raw "$HOME\.ssh\finance-ci-deploy" | gh secret set DEPLOY_SSH_KEY
+   Get-Content -Raw "$HOME\.ssh\finance-ci-known_hosts" | gh secret set DEPLOY_KNOWN_HOSTS
+   gh secret list
    ```
 
-   Jika memakai environment, tambahkan `--env production` pada ketiganya.
+3. Lindungi `main` (sudah diterapkan 3 Des 2026 lewat `gh api`): wajib pull request, check `test` harus lulus sebelum merge, berlaku juga untuk admin, force push dan hapus branch dilarang. Approval review 0 karena pemilik tidak bisa menyetujui PR sendiri. Opsional: Settings → Environments → `production` → Required reviewers.
+
+   Alur kerja lengkap (penamaan branch, PR, squash merge, pemulihan): [branching.md](branching.md). Ringkasnya: buat branch, buka PR, tunggu `test` hijau, squash merge; merge ke `main` memicu deploy. Push langsung ke `main` ditolak.
+
+## Memantau
+
+```powershell
+gh run watch            # ikuti run terbaru
+gh run list --limit 5   # riwayat
+gh run view --log-failed
+```
+
+Cek di server setelah deploy: `ssh oci "cd /opt/finance/app && sudo docker compose ps"` (bot dan scheduler harus `Up` dengan umur baru).
 
 3. Proteksi `main` dan (opsional) required reviewer di environment `production`.
 
