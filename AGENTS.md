@@ -36,8 +36,16 @@ Test memakai database `finance_test`. Wajib `-e DB_DATABASE=finance_test`: env c
 - `php artisan report:weekly [--week=N]` (default: minggu lalu) dikirim oleh `WeeklyReportSender`. Dijadwalkan Senin 08:00 WIB, lalu tiap jam sampai 23:00 hanya untuk mengulang yang gagal (maks 5 percobaan). Baris `report_logs` dikunci saat mengirim agar tidak pernah dobel.
 - `App\Services\Telegram\TelegramClient` membungkus Bot API; pesan error disensor agar token tidak bocor.
 
+## Bot Telegram
+
+- Service compose `bot` menjalankan `php artisan telegram:poll` (long polling, tanpa port publik). Offset disimpan di `settings` (`telegram.offset`) **sebelum** update diproses: crash melewatkan satu pesan, bukan menyimpan transaksi dua kali.
+- `App\Telegram\Bot`: allowlist `TELEGRAM_ALLOWED_IDS`, rate limit 30 pesan/menit, perintah (`/start` `/help` `/add` `/today` `/week` `/month` `/balance` `/history` `/categories` `/budget` `/report` `/ubah` `/hapus` `/batal`), draft transaksi di `telegram_users.state`, konfirmasi lewat tombol inline sebelum menyimpan.
+- `App\Telegram\MessageParser`: parser berbasis aturan (nominal `25000`/`25.000`/`25rb`/`6,5jt`, jenis, kategori + sinonim, tanggal `kemarin`/`tgl 1/12`/`28 november`, pertanyaan periode). Tambah sinonim kategori di konstanta `SYNONYMS`.
+- User pertama kali chat (dan ada di allowlist) otomatis dibuatkan `User` + `TelegramUser`.
+
 ## Catatan test
 
+- `RefreshDatabase` memakai skema yang sudah ada; `scripts/server-deploy.sh --test` menjalankan `migrate:fresh` pada `finance_test` dulu agar migration baru ikut.
 - Di test, `$this->seed(...)` tidak mengisi data (terlihat di Laravel 13.45). Panggil seeder langsung: `(new CategorySeeder)->run()`.
 
 ## Rahasia

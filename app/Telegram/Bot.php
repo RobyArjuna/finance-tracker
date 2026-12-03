@@ -1,0 +1,590 @@
+<?php
+
+namespace App\Telegram;
+
+use App\Enums\TransactionType;
+use App\Models\Category;
+use App\Models\TelegramUser;
+use App\Models\Transaction;
+use App\Models\User;
+use App\Reports\ReportFormatter;
+use App\Services\ReportService;
+use App\Services\Telegram\TelegramClient;
+use App\Services\TransactionService;
+use Carbon\CarbonImmutable;
+use Illuminate\Auth\Access\AuthorizationException;
+use Illuminate\Database\Eloquent\ModelNotFoundException;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\RateLimiter;
+use Illuminate\Support\Str;
+use Illuminate\Validation\ValidationException;
+
+/**
+ * Handles one Telegram update. Only allowlisted Telegram user IDs get past authorize().
+ * The bot never executes shell commands; it only calls the transaction/report services.
+ */
+class Bot
+{
+    public const RATE_LIMIT_PER_MINUTE = 30;
+
+    private int $chatId;
+
+    public function __construct(
+        private readonly TelegramClient $telegram,
+        private readonly MessageParser $parser,
+        private readonly TransactionService $transactions,
+        private readonly ReportService $reports,
+        private readonly ReportFormatter $formatter,
+    ) {}
+
+    public function handle(array $update): void
+    {
+        $callback = $update['callback_query'] ?? null;
+        $message = $update['message'] ?? null;
+        $from = $callback['from'] ?? $message['from'] ?? null;
+        $chatId = $callback['message']['chat']['id'] ?? $message['chat']['id'] ?? null;
+
+        if ($from === null || $chatId === null || ($message !== null && ! isset($message['text']))) {
+            return; // stickers, photos, joins, ...
+        }
+        $this->chatId = (int) $chatId;
+
+        if (! in_array((int) $from['id'], config('services.telegram.allowed_ids'), true)) {
+            Log::notice('Telegram access denied', ['telegram_id' => $from['id']]);
+            $this->reply("⛔ Akses ditolak. ID Telegram Anda: <code>{$from['id']}</code>");
+
+            return;
+        }
+
+        $key = 'telegram:'.$from['id'];
+        if (RateLimiter::tooManyAttempts($key, self::RATE_LIMIT_PER_MINUTE)) {
+            if ($callback) {
+                $this->telegram->answerCallbackQuery($callback['id'], 'Terlalu banyak permintaan, coba lagi sebentar.');
+            }
+
+            return;
+        }
+        RateLimiter::hit($key, 60);
+
+        $tu = $this->resolveUser($from, $this->chatId);
+
+        if ($callback !== null) {
+            $this->telegram->answerCallbackQuery($callback['id']);
+            $this->onCallback($tu, (string) ($callback['data'] ?? ''));
+
+            return;
+        }
+
+        $this->onText($tu, trim($message['text']));
+    }
+
+    // ---------------------------------------------------------------- routing
+
+    private function onText(TelegramUser $tu, string $text): void
+    {
+        if (preg_match('/^\/(\w+)(?:@\w+)?(?:\s+(.*))?$/su', $text, $m)) {
+            $this->onCommand($tu, strtolower($m[1]), trim($m[2] ?? ''));
+
+            return;
+        }
+
+        if (in_array(mb_strtolower($text), ['batal', 'cancel'], true)) {
+            $this->cancel($tu);
+
+            return;
+        }
+
+        $awaiting = $tu->state['awaiting'] ?? null;
+        if ($awaiting === 'amount') {
+            $amount = $this->parser->parseAmount($text);
+            if ($amount === null) {
+                $this->reply('Nominal tidak valid. Tulis angka rupiah, misalnya <code>25000</code>, <code>25rb</code>, atau <code>1,5jt</code>. Ketik <code>batal</code> untuk membatalkan.');
+
+                return;
+            }
+            $this->updateDraft($tu, ['amount' => $amount]);
+
+            return;
+        }
+        if ($awaiting === 'category') {
+            $type = TransactionType::from($tu->state['draft']['type']);
+            $categoryId = $this->parser->parseCategory($text, $type);
+            if ($categoryId === null) {
+                $this->askCategory($type, 'Kategori tidak dikenal. Pilih salah satu:');
+
+                return;
+            }
+            $this->updateDraft($tu, ['category_id' => $categoryId]);
+
+            return;
+        }
+
+        $this->onFreeText($tu, $text);
+    }
+
+    private function onCommand(TelegramUser $tu, string $command, string $args): void
+    {
+        match ($command) {
+            'start', 'help' => $this->reply($this->helpText()),
+            'add' => $args === ''
+                ? $this->reply("Tulis transaksinya, misalnya:\n<code>/add pengeluaran 25000 makan siang</code>\n<code>/add pemasukan 6,5jt gaji</code>")
+                : $this->onFreeText($tu, $args, forceTransaction: true),
+            'today' => $this->sendToday($tu->user),
+            'week' => $this->sendWeek($tu->user, $args === '' ? $this->reports->currentWeek() : $this->weekArg($args)),
+            'month' => $this->sendMonth($tu->user, $args === '' ? CarbonImmutable::today()->format('Y-m') : $args),
+            'balance' => $this->sendBalance($tu->user),
+            'history' => $this->sendHistory($tu->user, max(1, (int) ($args ?: 1))),
+            'categories' => $this->sendCategories(),
+            'budget' => $this->reply('Fitur budget belum tersedia.'),
+            'report' => $this->sendReport($tu->user, $args),
+            'ubah', 'edit' => $this->startEdit($tu, $args),
+            'hapus', 'delete' => $this->startDelete($tu, $args),
+            'batal', 'cancel' => $this->cancel($tu),
+            default => $this->reply('Perintah tidak dikenal. Ketik /help.'),
+        };
+    }
+
+    private function onFreeText(TelegramUser $tu, string $text, bool $forceTransaction = false): void
+    {
+        $parsed = $this->parser->parse($text);
+
+        if ($parsed->intent === 'query' && ! $forceTransaction) {
+            match ($parsed->period) {
+                'today' => $this->sendToday($tu->user),
+                'month' => $this->sendMonth($tu->user, $parsed->month),
+                'balance' => $this->sendBalance($tu->user),
+                default => $this->sendWeek($tu->user, $parsed->week),
+            };
+
+            return;
+        }
+
+        if ($parsed->isEmptyTransaction()) {
+            $this->reply("Maaf, saya belum mengerti. Contoh:\n<code>Pengeluaran 25000 makan siang kategori makanan</code>\n<code>Berapa pengeluaran saya minggu ini?</code>\n\nKetik /help untuk semua perintah.");
+
+            return;
+        }
+
+        $this->saveState($tu, [
+            'mode' => 'create',
+            'draft' => [
+                'type' => $parsed->type?->value,
+                'amount' => $parsed->amount,
+                'category_id' => $parsed->categoryId,
+                'transaction_date' => ($parsed->date ?? CarbonImmutable::today())->toDateString(),
+                'description' => $parsed->description,
+            ],
+        ]);
+
+        if ($parsed->amountInvalid) {
+            $this->reply('Nominal tidak valid: harus bilangan bulat rupiah lebih dari 0.');
+        }
+
+        $this->advance($tu);
+    }
+
+    private function onCallback(TelegramUser $tu, string $data): void
+    {
+        $state = $tu->state;
+        if ($state === null) {
+            $this->reply('Tidak ada transaksi yang menunggu konfirmasi.');
+
+            return;
+        }
+
+        if ($data === 'cancel') {
+            $this->cancel($tu);
+        } elseif ($data === 'ok' && ($state['awaiting'] ?? null) === 'confirm') {
+            $this->commit($tu);
+        } elseif (str_starts_with($data, 'type:') && TransactionType::tryFrom(substr($data, 5))) {
+            $this->updateDraft($tu, ['type' => substr($data, 5), 'category_id' => null]);
+        } elseif (str_starts_with($data, 'cat:') && ctype_digit(substr($data, 4))) {
+            $this->updateDraft($tu, ['category_id' => (int) substr($data, 4)]);
+        }
+    }
+
+    // ---------------------------------------------------------------- draft flow
+
+    private function updateDraft(TelegramUser $tu, array $changes): void
+    {
+        $state = $tu->state;
+        $state['draft'] = [...$state['draft'], ...$changes];
+        $this->saveState($tu, $state);
+        $this->advance($tu);
+    }
+
+    /** Ask for the next missing field, or for confirmation when complete. */
+    private function advance(TelegramUser $tu): void
+    {
+        $state = $tu->state;
+        $d = $state['draft'];
+
+        if ($state['mode'] === 'create') {
+            if ($d['type'] === null) {
+                $this->saveState($tu, [...$state, 'awaiting' => 'type']);
+                $this->reply('Ini pemasukan atau pengeluaran?', TelegramClient::keyboard([[
+                    ['text' => '💰 Pemasukan', 'callback_data' => 'type:income'],
+                    ['text' => '💸 Pengeluaran', 'callback_data' => 'type:expense'],
+                ]]));
+
+                return;
+            }
+            if ($d['amount'] === null) {
+                $this->saveState($tu, [...$state, 'awaiting' => 'amount']);
+                $this->reply('Berapa nominalnya? (contoh: <code>25000</code>, <code>25rb</code>, <code>1,5jt</code>)');
+
+                return;
+            }
+            if ($d['category_id'] === null) {
+                $this->saveState($tu, [...$state, 'awaiting' => 'category']);
+                $this->askCategory(TransactionType::from($d['type']), 'Kategorinya apa?');
+
+                return;
+            }
+        }
+
+        $this->saveState($tu, [...$state, 'awaiting' => 'confirm']);
+        $this->reply($this->confirmText($tu, $state), TelegramClient::keyboard([[
+            ['text' => '✅ Simpan', 'callback_data' => 'ok'],
+            ['text' => '❌ Batal', 'callback_data' => 'cancel'],
+        ]]));
+    }
+
+    private function confirmText(TelegramUser $tu, array $state): string
+    {
+        if ($state['mode'] === 'delete') {
+            $tx = $this->transactions->find($tu->user, $state['transaction_id']);
+
+            return "Hapus transaksi ini?\n\n".$this->describe($tx);
+        }
+
+        $d = $state['draft'];
+        $type = TransactionType::from($d['type']);
+        $category = Category::find($d['category_id']);
+        $title = $state['mode'] === 'edit' ? "Simpan perubahan transaksi #{$state['transaction_id']}?" : 'Simpan transaksi ini?';
+
+        return implode("\n", [
+            "<b>{$title}</b>",
+            '',
+            'Jenis: '.$type->label(),
+            'Nominal: <b>'.ReportFormatter::rupiah((int) $d['amount']).'</b>',
+            'Kategori: '.e($category?->name ?? '-'),
+            'Tanggal: '.ReportFormatter::date(CarbonImmutable::parse($d['transaction_date']), 'l, j M Y'),
+            'Keterangan: '.e($d['description'] ?? '-'),
+        ]);
+    }
+
+    private function commit(TelegramUser $tu): void
+    {
+        $state = $tu->state;
+        $this->saveState($tu, null); // a second tap on "Simpan" must not save twice
+
+        try {
+            if ($state['mode'] === 'delete') {
+                $tx = $this->transactions->find($tu->user, $state['transaction_id']);
+                $this->transactions->delete($tu->user, $tx);
+                $this->reply("🗑 Transaksi #{$tx->id} dihapus.");
+
+                return;
+            }
+
+            if ($state['mode'] === 'edit') {
+                $tx = $this->transactions->find($tu->user, $state['transaction_id']);
+                $tx = $this->transactions->update($tu->user, $tx, $state['draft']);
+                $this->reply("✏️ Transaksi diperbarui.\n\n".$this->describe($tx));
+
+                return;
+            }
+
+            $tx = $this->transactions->create($tu->user, [...$state['draft'], 'source' => 'telegram']);
+            $this->reply("✅ Tersimpan.\n\n".$this->describe($tx));
+        } catch (ValidationException $e) {
+            $this->reply("Gagal menyimpan:\n• ".e(implode("\n• ", $e->validator->errors()->all())));
+        } catch (ModelNotFoundException|AuthorizationException) {
+            $this->reply('Transaksi tidak ditemukan.');
+        }
+    }
+
+    private function cancel(TelegramUser $tu): void
+    {
+        $this->saveState($tu, null);
+        $this->reply('Dibatalkan.');
+    }
+
+    private function startEdit(TelegramUser $tu, string $args): void
+    {
+        if (! preg_match('/^#?(\d+)\s+(.+)$/su', $args, $m)) {
+            $this->reply("Format: <code>/ubah &lt;id&gt; &lt;perubahan&gt;</code>\nContoh: <code>/ubah 12 30000</code>, <code>/ubah 12 kategori transportasi</code>, <code>/ubah 12 tgl 1/12</code>\nID ada di /history.");
+
+            return;
+        }
+
+        $tx = $this->findOrReply($tu->user, (int) $m[1]);
+        if ($tx === null) {
+            return;
+        }
+
+        $parsed = $this->parser->parse($m[2]);
+        if ($parsed->amountInvalid) {
+            $this->reply('Nominal tidak valid: harus bilangan bulat rupiah lebih dari 0.');
+
+            return;
+        }
+
+        $changes = array_filter([
+            'type' => $parsed->type?->value,
+            'amount' => $parsed->amount,
+            'category_id' => $parsed->categoryId,
+            'transaction_date' => $parsed->date?->toDateString(),
+            'description' => $parsed->description,
+        ], fn ($v) => $v !== null);
+
+        if ($changes === []) {
+            $this->reply('Tidak ada perubahan yang dikenali.');
+
+            return;
+        }
+
+        $this->saveState($tu, [
+            'mode' => 'edit',
+            'transaction_id' => $tx->id,
+            'draft' => [
+                'type' => $tx->type->value,
+                'amount' => $tx->amount,
+                'category_id' => $tx->category_id,
+                'transaction_date' => $tx->transaction_date->toDateString(),
+                'description' => $tx->description,
+                ...$changes,
+            ],
+        ]);
+        $this->advance($tu);
+    }
+
+    private function startDelete(TelegramUser $tu, string $args): void
+    {
+        if (! preg_match('/^#?(\d+)$/', $args, $m)) {
+            $this->reply('Format: <code>/hapus &lt;id&gt;</code>. ID ada di /history.');
+
+            return;
+        }
+        $tx = $this->findOrReply($tu->user, (int) $m[1]);
+        if ($tx === null) {
+            return;
+        }
+
+        $this->saveState($tu, ['mode' => 'delete', 'transaction_id' => $tx->id, 'draft' => []]);
+        $this->advance($tu);
+    }
+
+    private function askCategory(TransactionType $type, string $question): void
+    {
+        $buttons = Category::where(['type' => $type, 'is_active' => true])->orderBy('id')->get()
+            ->map(fn (Category $c) => ['text' => $c->name, 'callback_data' => "cat:{$c->id}"])
+            ->chunk(3)->map(fn ($row) => $row->values()->all())->values()->all();
+
+        $this->reply($question, TelegramClient::keyboard($buttons));
+    }
+
+    // ---------------------------------------------------------------- read-only replies
+
+    private function sendToday(User $user): void
+    {
+        $today = CarbonImmutable::today();
+        $s = $this->reports->summarize($user, 'Hari ini', $today, $today);
+        $items = $this->transactions->query($user, ['date_from' => $today->toDateString(), 'date_to' => $today->toDateString()])
+            ->with('category')->limit(30)->get();
+
+        $lines = [
+            '<b>Hari ini — '.ReportFormatter::date($today, 'l, j M Y').'</b>',
+            '💰 Pemasukan: <b>'.ReportFormatter::rupiah($s->income).'</b>',
+            '💸 Pengeluaran: <b>'.ReportFormatter::rupiah($s->expense).'</b>',
+            '📊 Bersih: <b>'.ReportFormatter::rupiah($s->net()).'</b>',
+        ];
+        $lines[] = '';
+        $lines[] = $items->isEmpty() ? 'Belum ada transaksi hari ini.' : $items->map(fn (Transaction $t) => $this->line($t))->implode("\n");
+
+        $this->reply(implode("\n", $lines));
+    }
+
+    private function sendWeek(User $user, ?int $week): void
+    {
+        if ($week === null) {
+            $this->reply('Nomor minggu tidak valid. Contoh: <code>/week 1</code>');
+
+            return;
+        }
+        $this->reply($this->formatter->format($this->reports->weekly($user, $week)));
+    }
+
+    private function sendMonth(User $user, ?string $month): void
+    {
+        if ($month === null || ! preg_match('/^\d{4}-(0[1-9]|1[0-2])$/', $month)) {
+            $this->reply('Format bulan: <code>/month 2026-12</code>');
+
+            return;
+        }
+        $this->reply($this->formatter->format($this->reports->monthly($user, $month)));
+    }
+
+    private function sendReport(User $user, string $args): void
+    {
+        if (preg_match('/^\d{4}-\d{2}$/', $args)) {
+            $this->sendMonth($user, $args);
+
+            return;
+        }
+        $this->sendWeek($user, $args === '' ? $this->reports->currentWeek() - 1 : $this->weekArg($args));
+    }
+
+    private function sendBalance(User $user): void
+    {
+        $totals = $user->transactions()->toBase()
+            ->selectRaw("COALESCE(SUM(amount) FILTER (WHERE type = 'income'), 0) AS income")
+            ->selectRaw("COALESCE(SUM(amount) FILTER (WHERE type = 'expense'), 0) AS expense")
+            ->first();
+        $income = (int) $totals->income;
+        $expense = (int) $totals->expense;
+        $month = $this->reports->monthly($user, CarbonImmutable::today()->format('Y-m'))->current;
+
+        $this->reply(implode("\n", [
+            '<b>Saldo (semua transaksi)</b>',
+            '💰 Total pemasukan: '.ReportFormatter::rupiah($income),
+            '💸 Total pengeluaran: '.ReportFormatter::rupiah($expense),
+            '🏦 Saldo: <b>'.ReportFormatter::rupiah($income - $expense).'</b>',
+            '',
+            'Bulan ini ('.e($month->label).'): '.ReportFormatter::rupiah($month->net()),
+        ]));
+    }
+
+    private function sendHistory(User $user, int $page): void
+    {
+        $result = $this->transactions->paginate($user, [], perPage: 10, page: $page);
+        if ($result->isEmpty()) {
+            $this->reply($page === 1 ? 'Belum ada transaksi.' : 'Halaman kosong.');
+
+            return;
+        }
+
+        $lines = ["<b>Riwayat</b> (halaman {$result->currentPage()}/{$result->lastPage()})", ''];
+        foreach ($result->items() as $tx) {
+            $lines[] = $this->line($tx);
+        }
+        $lines[] = '';
+        if ($result->hasMorePages()) {
+            $lines[] = 'Berikutnya: /history '.($page + 1);
+        }
+        $lines[] = 'Ubah: <code>/ubah &lt;id&gt; …</code> · Hapus: <code>/hapus &lt;id&gt;</code>';
+
+        $this->reply(implode("\n", $lines));
+    }
+
+    private function sendCategories(): void
+    {
+        $lines = [];
+        foreach (TransactionType::cases() as $type) {
+            $names = Category::where(['type' => $type, 'is_active' => true])->orderBy('id')->pluck('name');
+            $lines[] = '<b>'.$type->label().'</b>: '.e($names->implode(', '));
+        }
+        $this->reply(implode("\n", $lines));
+    }
+
+    private function helpText(): string
+    {
+        return <<<'HTML'
+        <b>Pencatat Keuangan</b>
+
+        Tulis transaksi dengan bahasa biasa:
+        <code>Pengeluaran 25000 makan siang kategori makanan</code>
+        <code>Pemasukan 6500000 gaji</code>
+        <code>Pengeluaran 50rb bensin kemarin</code>
+        <code>Pengeluaran 1,2jt listrik tgl 1/12</code>
+
+        Atau bertanya:
+        <code>Berapa pengeluaran saya minggu ini?</code>
+        <code>Berikan laporan WEEK 01</code>
+
+        Perintah:
+        /add – catat transaksi
+        /today – ringkasan hari ini
+        /week [n] – laporan minggu ini / WEEK n
+        /month [yyyy-mm] – laporan bulanan
+        /balance – saldo
+        /history [hal] – riwayat transaksi
+        /ubah &lt;id&gt; … – ubah transaksi
+        /hapus &lt;id&gt; – hapus transaksi
+        /categories – daftar kategori
+        /budget – budget bulanan
+        /report [n | yyyy-mm] – laporan (default: minggu lalu)
+        /batal – batalkan input
+        HTML;
+    }
+
+    // ---------------------------------------------------------------- helpers
+
+    private function describe(Transaction $tx): string
+    {
+        $tx->loadMissing('category', 'weeklyPeriod');
+
+        return implode("\n", [
+            "#{$tx->id} · ".$tx->type->label().' · <b>'.ReportFormatter::rupiah($tx->amount).'</b>',
+            'Kategori: '.e($tx->category->name),
+            'Tanggal: '.ReportFormatter::date($tx->transaction_date, 'l, j M Y').' ('.$tx->weeklyPeriod->label().')',
+            'Keterangan: '.e($tx->description ?? '-'),
+        ]);
+    }
+
+    private function line(Transaction $tx): string
+    {
+        $sign = $tx->type === TransactionType::Expense ? '-' : '+';
+
+        return "<code>#{$tx->id}</code> ".ReportFormatter::date($tx->transaction_date, 'j M').' · '
+            .e($tx->category->name).' · '.$sign.ReportFormatter::rupiah($tx->amount)
+            .($tx->description ? ' · '.e(Str::limit($tx->description, 40)) : '');
+    }
+
+    private function findOrReply(User $user, int $id): ?Transaction
+    {
+        try {
+            return $this->transactions->find($user, $id);
+        } catch (ModelNotFoundException) {
+            $this->reply("Transaksi #{$id} tidak ditemukan.");
+
+            return null;
+        }
+    }
+
+    private function weekArg(string $args): ?int
+    {
+        return preg_match('/^(?:week\s*)?(-?\d{1,3})$/i', trim($args), $m) ? (int) $m[1] : null;
+    }
+
+    private function resolveUser(array $from, int $chatId): TelegramUser
+    {
+        return DB::transaction(function () use ($from, $chatId) {
+            $tu = TelegramUser::with('user')->where('telegram_id', $from['id'])->first();
+            if ($tu === null) {
+                $user = User::create([
+                    'name' => trim(($from['first_name'] ?? '').' '.($from['last_name'] ?? '')) ?: 'Telegram '.$from['id'],
+                    'email' => "telegram-{$from['id']}@users.invalid",
+                    'password' => Str::random(40), // never used: login is via Telegram allowlist only
+                ]);
+                $tu = TelegramUser::create(['user_id' => $user->id, 'telegram_id' => $from['id'], 'chat_id' => $chatId]);
+            }
+            $tu->fill(['chat_id' => $chatId, 'username' => $from['username'] ?? null])->save();
+
+            return $tu->load('user');
+        });
+    }
+
+    private function saveState(TelegramUser $tu, ?array $state): void
+    {
+        $tu->state = $state;
+        $tu->save();
+    }
+
+    private function reply(string $html, array $extra = []): void
+    {
+        $this->telegram->sendMessage($this->chatId, $html, $extra);
+    }
+}

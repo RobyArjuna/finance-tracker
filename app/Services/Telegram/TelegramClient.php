@@ -36,6 +36,27 @@ class TelegramClient
         return (array) $body['result'];
     }
 
+    /** @return list<array<string, mixed>> */
+    public function getUpdates(int $offset, int $timeout): array
+    {
+        return array_values($this->call('getUpdates', [
+            'offset' => $offset,
+            'timeout' => $timeout,
+            'allowed_updates' => ['message', 'callback_query'],
+        ], timeout: $timeout + 10));
+    }
+
+    public function answerCallbackQuery(string $id, ?string $text = null): void
+    {
+        $this->call('answerCallbackQuery', array_filter(['callback_query_id' => $id, 'text' => $text]));
+    }
+
+    /** @param  list<list<array{text: string, callback_data: string}>>  $rows */
+    public static function keyboard(array $rows): array
+    {
+        return ['reply_markup' => ['inline_keyboard' => $rows]];
+    }
+
     public function sendMessage(int $chatId, string $html, array $extra = []): array
     {
         return $this->call('sendMessage', [

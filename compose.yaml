@@ -28,5 +28,15 @@ services:
       postgres:
         condition: service_healthy
 
+  bot:
+    image: finance-app
+    restart: unless-stopped
+    env_file: .env
+    command: ["php", "artisan", "telegram:poll"]
+    stop_grace_period: 40s # lets the current long poll (25 s) finish on shutdown
+    depends_on:
+      postgres:
+        condition: service_healthy
+
 volumes:
   pgdata:
