@@ -55,8 +55,16 @@ class BotTest extends TestCase
 
         app(Bot::class)->handle([
             'update_id' => ++$this->updateId,
-            'callback_query' => ['id' => 'cb'.$this->updateId, 'from' => ['id' => $from], 'data' => $data, 'message' => ['chat' => ['id' => $from, 'type' => 'private']]],
+            'callback_query' => ['id' => 'cb'.$this->updateId, 'from' => ['id' => $from], 'data' => $data, 'message' => ['message_id' => 500, 'chat' => ['id' => $from, 'type' => 'private']]],
         ]);
+    }
+
+    /** Text of the last editMessageText call. */
+    private function lastEdit(): string
+    {
+        return (string) collect(Http::recorded())->map(fn ($p) => $p[0])
+            ->filter(fn (Request $r) => str_ends_with($r->url(), '/editMessageText'))
+            ->map(fn (Request $r) => $r['text'])->last();
     }
 
     private function latestOkButton(): ?string
@@ -341,7 +349,8 @@ class BotTest extends TestCase
         $this->tap('ok');
 
         $this->send('/saldo');
-        $reply = $this->lastReply();
+        $this->tap('bal:show');
+        $reply = $this->lastEdit();
         $this->assertStringContainsString('BCA: <b>Rp 975.000</b>', $reply);
         $this->assertStringContainsString('Dana: <b>Rp 550.000</b>', $reply);
         $this->assertStringContainsString('Total: <b>Rp 1.525.000</b>', $reply);
@@ -350,6 +359,62 @@ class BotTest extends TestCase
         $this->assertStringContainsString('tidak bisa', mb_strtolower($this->lastReply()));
         $this->send('/rekening hapus mandiri');
         $this->assertNull(\App\Models\Account::where('name', 'Mandiri')->first());
+    }
+
+    // --- hidden balance ---
+
+    public function test_saldo_is_masked_until_revealed_then_hidden_again(): void
+    {
+        $this->send('pemasukan 6500000 gaji ke bca');
+        $this->tap('ok');
+
+        $this->send('/saldo');
+        $this->assertStringNotContainsString('Rp', $this->lastReply());
+        $this->assertStringNotContainsString('6.500.000', $this->lastReply());
+        $this->assertSame(['bal:show'], $this->lastKeyboard());
+
+        $this->tap('bal:show');
+        $this->assertStringContainsString('BCA: <b>Rp 6.500.000</b>', $this->lastEdit());
+        $this->assertSame(1, \DB::table('balance_reveals')->count());
+        $this->assertSame(Bot::BALANCE_REVEAL_SECONDS, app(Bot::class)->secondsUntilNextHide());
+
+        $this->assertSame(0, app(Bot::class)->hideExpiredBalances(), 'not due yet');
+
+        Carbon::setTestNow(Carbon::now()->addSeconds(Bot::BALANCE_REVEAL_SECONDS + 1));
+        $this->assertSame(1, app(Bot::class)->hideExpiredBalances());
+        $this->assertStringNotContainsString('6.500.000', $this->lastEdit());
+        $this->assertSame(0, \DB::table('balance_reveals')->count());
+        $this->assertNull(app(Bot::class)->secondsUntilNextHide());
+    }
+
+    public function test_hide_button_masks_immediately(): void
+    {
+        $this->send('/saldo');
+        $this->tap('bal:show');
+        $this->tap('bal:hide');
+
+        $this->assertStringContainsString('Disembunyikan', $this->lastEdit());
+        $this->assertSame(0, \DB::table('balance_reveals')->count());
+    }
+
+    public function test_balance_buttons_are_ignored_for_unknown_users(): void
+    {
+        $this->tap('bal:show', from: 666);
+
+        $this->assertSame(0, \DB::table('balance_reveals')->count());
+        $this->assertSame('', $this->lastEdit());
+    }
+
+    public function test_failure_to_edit_an_expired_message_still_clears_it(): void
+    {
+        $this->send('/saldo');
+        $this->tap('bal:show');
+        Http::fake(['api.telegram.org/*' => Http::response(['ok' => false, 'description' => 'message to edit not found'], 400)]);
+
+        Carbon::setTestNow(Carbon::now()->addSeconds(Bot::BALANCE_REVEAL_SECONDS + 1));
+        app(Bot::class)->hideExpiredBalances();
+
+        $this->assertSame(0, \DB::table('balance_reveals')->count());
     }
 
     // --- export ---
@@ -419,7 +484,8 @@ class BotTest extends TestCase
         $this->assertStringContainsString('Desember 2026', $this->lastReply());
 
         $this->send('/saldo');
-        $this->assertStringContainsString('Total: <b>Rp 6.475.000</b>', $this->lastReply());
+        $this->tap('bal:show');
+        $this->assertStringContainsString('Total: <b>Rp 6.475.000</b>', $this->lastEdit());
 
         $this->send('/history');
         $this->assertStringContainsString('makan siang', $this->lastReply());

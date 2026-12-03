@@ -53,13 +53,13 @@ Rekening bawaan: **BCA, Mandiri, Krom, Shopee**. Setiap transaksi baru wajib pun
 
 | Perintah | Fungsi |
 | --- | --- |
-| `/saldo` | Saldo tiap rekening, total, dan selisih bulan ini |
+| `/saldo` | Saldo tiap rekening, total, dan selisih bulan ini. Awalnya **tersembunyi**: tekan **👁 Tampilkan**; setelah 30 detik pesannya otomatis disembunyikan lagi (atau tekan **🙈 Sembunyikan**) |
 | `/rekening` | Daftar rekening |
 | `/rekening tambah Jago 500rb` | Rekening baru (saldo awal opsional) |
 | `/rekening saldo BCA 5jt` | Atur **saldo saat ini**; bot menyesuaikan saldo awal |
 | `/rekening hapus Jago` | Hapus, hanya jika belum punya transaksi |
 
-Saldo = saldo awal + pemasukan − pengeluaran. Saldo awal semua rekening 0, jadi atur dulu dengan `/rekening saldo`. Transaksi lama yang dicatat sebelum fitur rekening tampil sebagai "Tanpa rekening". `/balance` dan `/akun` adalah alias.
+Saldo = saldo awal + pemasukan − pengeluaran. Angka saldo tidak tertinggal di riwayat chat karena pesannya disembunyikan lagi; ini mengurangi paparan, bukan enkripsi (chat bot Telegram tidak end-to-end encrypted). Aktifkan Passcode Lock dan Two-Step Verification di Telegram. Saldo awal semua rekening 0, jadi atur dulu dengan `/rekening saldo`. Transaksi lama yang dicatat sebelum fitur rekening tampil sebagai "Tanpa rekening". `/balance` dan `/akun` adalah alias.
 
 Belum ada transfer antar rekening. Sementara, catat sebagai pengeluaran di rekening asal dan pemasukan di rekening tujuan.
 

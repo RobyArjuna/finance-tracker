@@ -31,6 +31,11 @@ class Bot
 {
     public const RATE_LIMIT_PER_MINUTE = 30;
 
+    private const ACCOUNT_USAGE = "<code>/rekening tambah Jago 500rb</code> – rekening baru (saldo awal opsional)\n<code>/rekening saldo BCA 5jt</code> – atur saldo rekening sekarang\n<code>/rekening hapus Jago</code> – hapus rekening tanpa transaksi\n<code>/saldo</code> – lihat semua saldo (tersembunyi sampai ditekan)";
+
+    /** How long /saldo stays visible after "Tampilkan". */
+    public const BALANCE_REVEAL_SECONDS = 30;
+
     private int $chatId;
 
     public function __construct(
@@ -84,7 +89,12 @@ class Bot
 
         if ($callback !== null) {
             $this->telegram->answerCallbackQuery($callback['id']);
-            $this->onCallback($tu, (string) ($callback['data'] ?? ''));
+            $data = (string) ($callback['data'] ?? '');
+            if (str_starts_with($data, 'bal:')) {
+                $this->onBalanceButton($tu->user, $data, (int) ($callback['message']['message_id'] ?? 0));
+            } else {
+                $this->onCallback($tu, $data);
+            }
 
             return;
         }
@@ -475,12 +485,13 @@ class Bot
     private function onAccount(User $user, string $args): void
     {
         if ($args === '') {
-            $this->sendBalance($user);
+            $names = $this->accounts->names($user);
+            $this->reply('<b>Rekening</b>: '.e(implode(', ', $names)).".\n\n".self::ACCOUNT_USAGE);
 
             return;
         }
         if (! preg_match('/^(tambah|add|saldo|hapus|delete)\s+(.+)$/isu', $args, $m)) {
-            $this->reply("Format:\n<code>/rekening tambah Jago 500rb</code> – rekening baru (saldo awal opsional)\n<code>/rekening saldo BCA 5jt</code> – atur saldo rekening sekarang\n<code>/rekening hapus Jago</code> – hapus rekening tanpa transaksi\n<code>/saldo</code> – lihat semua saldo");
+            $this->reply("Format:\n".self::ACCOUNT_USAGE);
 
             return;
         }
@@ -684,7 +695,64 @@ class Bot
         $this->sendWeek($user, $args === '' ? $this->reports->currentWeek() - 1 : $this->weekArg($args));
     }
 
+    /** Balances are sensitive and chat history is not end-to-end encrypted: show them only on request, briefly. */
     private function sendBalance(User $user): void
+    {
+        $this->reply($this->maskedBalanceText(), TelegramClient::keyboard([[['text' => '👁 Tampilkan', 'callback_data' => 'bal:show']]]));
+    }
+
+    private function maskedBalanceText(): string
+    {
+        return "<b>Saldo</b>\n\n🔒 Disembunyikan. Tekan tombol untuk melihat; otomatis tersembunyi lagi setelah ".self::BALANCE_REVEAL_SECONDS.' detik.';
+    }
+
+    private function onBalanceButton(User $user, string $data, int $messageId): void
+    {
+        if ($messageId === 0) {
+            return;
+        }
+
+        if ($data === 'bal:show') {
+            $this->telegram->editMessageText($this->chatId, $messageId, $this->balanceText($user),
+                TelegramClient::keyboard([[['text' => '🙈 Sembunyikan', 'callback_data' => 'bal:hide']]]));
+            DB::table('balance_reveals')->upsert(
+                [['chat_id' => $this->chatId, 'message_id' => $messageId, 'hide_at' => now()->addSeconds(self::BALANCE_REVEAL_SECONDS)->toIso8601String()]],
+                ['chat_id', 'message_id'], ['hide_at'],
+            );
+        } elseif ($data === 'bal:hide') {
+            $this->telegram->editMessageText($this->chatId, $messageId, $this->maskedBalanceText(),
+                TelegramClient::keyboard([[['text' => '👁 Tampilkan', 'callback_data' => 'bal:show']]]));
+            DB::table('balance_reveals')->where(['chat_id' => $this->chatId, 'message_id' => $messageId])->delete();
+        }
+    }
+
+    /** Re-mask every revealed balance whose time is up. Called by the poll loop. */
+    public function hideExpiredBalances(): int
+    {
+        $due = DB::table('balance_reveals')->where('hide_at', '<=', now()->toIso8601String())->get();
+        foreach ($due as $row) {
+            try {
+                $this->telegram->editMessageText($row->chat_id, $row->message_id, $this->maskedBalanceText(),
+                    TelegramClient::keyboard([[['text' => '👁 Tampilkan', 'callback_data' => 'bal:show']]]));
+            } catch (\Throwable $e) {
+                // Message deleted by the user or already masked: nothing left to hide.
+                Log::info('Could not re-mask balance message', ['error' => $e->getMessage()]);
+            }
+            DB::table('balance_reveals')->where('id', $row->id)->delete();
+        }
+
+        return $due->count();
+    }
+
+    /** Seconds until the next revealed balance must be hidden, or null if none are showing. */
+    public function secondsUntilNextHide(): ?int
+    {
+        $next = DB::table('balance_reveals')->min('hide_at');
+
+        return $next === null ? null : max(0, (int) ceil(now()->diffInSeconds(CarbonImmutable::parse($next), false)));
+    }
+
+    private function balanceText(User $user): string
     {
         $b = $this->accounts->balances($user);
         $month = $this->reports->monthly($user, CarbonImmutable::today()->format('Y-m'))->current;
@@ -701,8 +769,9 @@ class Bot
         $lines[] = 'Arus kas bulan ini ('.e($month->label).'): '.ReportFormatter::rupiah($month->net());
         $lines[] = '';
         $lines[] = 'Atur saldo: <code>/rekening saldo BCA 5jt</code> · Rekening baru: <code>/rekening tambah Jago</code>';
+        $lines[] = '🔒 Tersembunyi lagi dalam '.self::BALANCE_REVEAL_SECONDS.' detik.';
 
-        $this->reply(implode("\n", $lines));
+        return implode("\n", $lines);
     }
 
     private function sendHistory(User $user, int $page): void

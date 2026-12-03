@@ -32,8 +32,18 @@ Artisan::command('telegram:poll {--timeout=25 : Long-polling timeout in seconds}
     $this->info("Polling Telegram (offset {$offset})");
 
     while ($running) {
+        // Re-mask revealed balances; poll briefly while one is waiting so it hides on time.
+        $timeout = (int) $this->option('timeout');
         try {
-            $updates = $telegram->getUpdates($offset, (int) $this->option('timeout'));
+            $bot->hideExpiredBalances();
+            $wait = $bot->secondsUntilNextHide();
+            $timeout = $wait === null ? $timeout : max(1, min($timeout, $wait));
+        } catch (Throwable $e) {
+            Log::warning('Hiding balances failed', ['error' => $e->getMessage()]);
+        }
+
+        try {
+            $updates = $telegram->getUpdates($offset, $timeout);
         } catch (Throwable $e) {
             Log::warning('Telegram getUpdates failed', ['error' => $e->getMessage()]);
             sleep(5);
