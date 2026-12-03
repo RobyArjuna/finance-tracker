@@ -30,6 +30,12 @@ Test memakai database `finance_test`. Wajib `-e DB_DATABASE=finance_test`: env c
 - Kategori default di `CategorySeeder` (idempoten), dijalankan setiap deploy.
 - Semua tulis/baca transaksi lewat `App\Services\TransactionService` (validasi, cek kepemilikan, filter `type`/`category_id`/`date_from`/`date_to`/`week`/`month`/`search`, paginasi). Entry point (bot) jangan menulis model `Transaction` langsung.
 
+## Laporan
+
+- `App\Services\ReportService`: ringkasan mingguan (`weekly($user, $week)`) dan bulanan (`monthly($user, 'Y-m')`), selalu dengan periode sebelumnya untuk perbandingan. `App\Reports\ReportFormatter` merender HTML Telegram berbahasa Indonesia.
+- `php artisan report:weekly [--week=N]` (default: minggu lalu) dikirim oleh `WeeklyReportSender`. Dijadwalkan Senin 08:00 WIB, lalu tiap jam sampai 23:00 hanya untuk mengulang yang gagal (maks 5 percobaan). Baris `report_logs` dikunci saat mengirim agar tidak pernah dobel.
+- `App\Services\Telegram\TelegramClient` membungkus Bot API; pesan error disensor agar token tidak bocor.
+
 ## Catatan test
 
 - Di test, `$this->seed(...)` tidak mengisi data (terlihat di Laravel 13.45). Panggil seeder langsung: `(new CategorySeeder)->run()`.

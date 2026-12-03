@@ -32,5 +32,5 @@ sudo docker compose ps --format 'table {{.Service}}\t{{.Status}}'
 
 if [ "${1:-}" = "--test" ]; then
   sudo docker build -q --build-arg INSTALL_DEV=1 -t finance-app:test . >/dev/null
-  sudo docker run --rm --network app_default --env-file .env -e DB_DATABASE=finance_test finance-app:test vendor/bin/phpunit
+  sudo docker run --rm --network app_default --env-file .env -e DB_DATABASE=finance_test -e LOG_CHANNEL=null finance-app:test vendor/bin/phpunit
 fi

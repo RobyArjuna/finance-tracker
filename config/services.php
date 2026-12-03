@@ -35,4 +35,10 @@ return [
         ],
     ],
 
+    'telegram' => [
+        'token' => env('TELEGRAM_BOT_TOKEN'),
+        // Telegram user IDs allowed to use the bot (comma-separated in .env).
+        'allowed_ids' => array_values(array_filter(array_map('intval', explode(',', (string) env('TELEGRAM_ALLOWED_IDS', ''))))),
+    ],
+
 ];
