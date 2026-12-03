@@ -36,3 +36,7 @@ PHP tidak diinstal di PC maupun host server; semuanya di Docker.
 CI/CD (GitHub Actions: tes tiap PR, deploy otomatis saat merge ke `main`): lihat [docs/ci-cd.md](docs/ci-cd.md). Struktur branch dan alur PR: [docs/branching.md](docs/branching.md).
 
 Konfigurasi server, token bot, backup, dan restore: lihat `docs/06-finance-tracker.md` di repo dokumentasi server. Panduan untuk agen AI: `AGENTS.md`.
+
+## Lisensi
+
+[MIT](LICENSE)

@@ -34,10 +34,10 @@ Langkah untuk memasang ulang atau di repo baru (PowerShell, dari folder repo):
    gh repo create finance-tracker --private --source . --push
    ```
 
-2. Isi tiga secret. Di PowerShell operator `<` tidak ada, pakai pipe:
+2. Isi tiga secret (ganti `<IP-SERVER>` dengan IP publik server). Di PowerShell operator `<` tidak ada, pakai pipe:
 
    ```powershell
-   gh secret set DEPLOY_HOST --body 129.221.177.215
+   gh secret set DEPLOY_HOST --body <IP-SERVER>
    Get-Content -Raw "$HOME\.ssh\finance-ci-deploy" | gh secret set DEPLOY_SSH_KEY
    Get-Content -Raw "$HOME\.ssh\finance-ci-known_hosts" | gh secret set DEPLOY_KNOWN_HOSTS
    gh secret list
