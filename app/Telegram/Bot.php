@@ -12,6 +12,7 @@ use App\Services\AccountService;
 use App\Services\BudgetService;
 use App\Services\ReportService;
 use App\Services\Telegram\TelegramClient;
+use App\Services\TransactionCsv;
 use App\Services\TransactionService;
 use Carbon\CarbonImmutable;
 use Illuminate\Auth\Access\AuthorizationException;
@@ -40,6 +41,7 @@ class Bot
         private readonly ReportFormatter $formatter,
         private readonly BudgetService $budgets,
         private readonly AccountService $accounts,
+        private readonly TransactionCsv $csv,
     ) {}
 
     public function handle(array $update): void
@@ -171,6 +173,7 @@ class Bot
             'balance', 'saldo' => $this->sendBalance($tu->user),
             'rekening', 'akun' => $this->onAccount($tu->user, $args),
             'history' => $this->sendHistory($tu->user, max(1, (int) ($args ?: 1))),
+            'export' => $this->sendExport($tu->user, trim($args)),
             'categories' => $this->sendCategories(),
             'budget' => $this->onBudget($tu->user, $args),
             'report' => $this->sendReport($tu->user, $args),
@@ -724,6 +727,27 @@ class Bot
         $this->reply(implode("\n", $lines));
     }
 
+    private function sendExport(User $user, string $arg): void
+    {
+        $arg = mb_strtolower($arg);
+        $month = $arg === '' ? CarbonImmutable::today()->format('Y-m') : ($arg === 'all' ? null : $arg);
+
+        if ($month !== null && ! preg_match('/^\d{4}-(0[1-9]|1[0-2])$/', $month)) {
+            $this->reply('Pakai: <code>/export</code> (bulan ini), <code>/export 2026-11</code>, atau <code>/export all</code>.');
+
+            return;
+        }
+
+        ['csv' => $csv, 'rows' => $rows] = $this->csv->build($user, $month);
+        if ($rows === 0) {
+            $this->reply('Tidak ada transaksi'.($month ? " untuk {$month}" : '').'.');
+
+            return;
+        }
+
+        $this->telegram->sendDocument($this->chatId, 'transaksi-'.($month ?? 'semua').'.csv', $csv, "{$rows} transaksi");
+    }
+
     private function sendCategories(): void
     {
         $lines = [];
@@ -758,6 +782,7 @@ class Bot
         /saldo – saldo semua rekening
         /rekening – tambah rekening / atur saldo
         /history [hal] – riwayat transaksi
+        /export [yyyy-mm | all] – unduh CSV
         /ubah &lt;id&gt; … – ubah transaksi
         /hapus &lt;id&gt; – hapus transaksi
         /categories – daftar kategori

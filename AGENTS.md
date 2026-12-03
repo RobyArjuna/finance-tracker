@@ -25,6 +25,7 @@ Test memakai database `finance_test`. Wajib `-e DB_DATABASE=finance_test`: env c
 
 - `transactions` → `categories` lewat FK komposit `(category_id, type)`, jadi tipe transaksi selalu sama dengan tipe kategori. `amount > 0` dijaga `CHECK`.
 - `weekly_period_id` diisi otomatis oleh `Transaction::saving` lewat `App\Services\WeeklyPeriodService` (juga saat tanggal diedit). Anchor: `config/finance.php`.
+- `accounts` (rekening) per user, nama unik per user tanpa membedakan huruf besar/kecil. `transactions.account_id` nullable hanya untuk data lama (sebelum fitur rekening); transaksi baru wajib punya rekening (divalidasi `TransactionService`). FK komposit `(account_id, user_id)` menjamin rekening milik user yang sama. Saldo = `opening_balance` + pemasukan − pengeluaran, dihitung di `AccountService::balances()`; `setBalance()` mengubah `opening_balance`. Rekening dengan transaksi tidak bisa dihapus. Default di `config/finance.php` (`default_accounts`), dibuat saat user baru dan oleh migrasi untuk user lama. Tidak ada transfer antar rekening.
 - `monthly_budgets.category_id` null = budget total bulan itu (unik per bulan, `NULLS NOT DISTINCT`).
 - `report_logs` unik per `(telegram_user_id, type, period_start)` untuk mencegah laporan dobel.
 - Kategori default di `CategorySeeder` (idempoten), dijalankan setiap deploy.
@@ -39,8 +40,10 @@ Test memakai database `finance_test`. Wajib `-e DB_DATABASE=finance_test`: env c
 ## Bot Telegram
 
 - Service compose `bot` menjalankan `php artisan telegram:poll` (long polling, tanpa port publik). Offset disimpan di `settings` (`telegram.offset`) **sebelum** update diproses: crash melewatkan satu pesan, bukan menyimpan transaksi dua kali.
-- `App\Telegram\Bot`: allowlist `TELEGRAM_ALLOWED_IDS`, rate limit 30 pesan/menit, perintah (`/start` `/help` `/add` `/today` `/week` `/month` `/saldo` (alias `/balance`) `/rekening` `/history` `/categories` `/budget` `/report` `/ubah` `/hapus` `/batal`), draft transaksi di `telegram_users.state`, konfirmasi lewat tombol inline sebelum menyimpan.
+- `App\Telegram\Bot`: allowlist `TELEGRAM_ALLOWED_IDS`, rate limit 30 pesan/menit, perintah (`/start` `/help` `/add` `/today` `/week` `/month` `/saldo` (alias `/balance`) `/rekening` `/history` `/export` `/categories` `/budget` `/report` `/ubah` `/hapus` `/batal`), draft transaksi di `telegram_users.state`, konfirmasi lewat tombol inline sebelum menyimpan.
 - `App\Telegram\MessageParser`: parser berbasis aturan (nominal `25000`/`25.000`/`25rb`/`6,5jt`, jenis, kategori + sinonim, tanggal `kemarin`/`tgl 1/12`/`28 november`, pertanyaan periode). Tambah sinonim kategori di konstanta `SYNONYMS`.
+- Export: `/export [yyyy-mm | all]` memakai `App\Services\TransactionCsv` (UTF-8 + BOM, sel yang diawali `= + - @ \t \r` diberi `'` untuk mencegah CSV injection) dan `TelegramClient::sendDocument()` (multipart). Seluruh baris dimuat ke memori; cukup untuk data pribadi.
+- Dokumentasi pengguna ada di `docs/panduan.md`: perbarui bila perintah atau format input berubah.
 - Budget: `App\Services\BudgetService` (total atau per kategori pengeluaran, per bulan). `/budget`, `/budget 5jt`, `/budget makanan 1,5jt`, `/budget 2027-01 …`, `/budget hapus [kategori]`. Notifikasi 80% dan 100% dikirim sekali per budget setelah transaksi disimpan/diubah (tabel `budget_notifications`); mengubah nominal budget mengaktifkan ulang notifikasinya.
 - Hanya chat privat yang dilayani (grup diabaikan). Tombol "Simpan" membawa nonce (`ok:<nonce>`) agar tombol lama tidak menyimpan draft yang lebih baru. Balasan "Akses ditolak" maksimal sekali per jam per ID.
 - User pertama kali chat (dan ada di allowlist) otomatis dibuatkan `User` + `TelegramUser`.

@@ -12,15 +12,18 @@ class TelegramClient
     public function __construct(private readonly ?string $token) {}
 
     /** @return array<string, mixed> the API "result" */
-    public function call(string $method, array $params = [], int $timeout = 15): array
+    public function call(string $method, array $params = [], int $timeout = 15, array $files = []): array
     {
         if (! $this->token) {
             throw new RuntimeException('TELEGRAM_BOT_TOKEN is not configured.');
         }
 
         try {
-            $response = Http::asJson()
-                ->timeout($timeout)
+            $http = Http::timeout($timeout);
+            foreach ($files as $field => [$filename, $content]) {
+                $http = $http->attach($field, $content, $filename);
+            }
+            $response = ($files === [] ? $http->asJson() : $http)
                 ->post("https://api.telegram.org/bot{$this->token}/{$method}", $params);
         } catch (Throwable $e) {
             // HTTP client exception messages can contain the request URL, which contains the token.
@@ -55,6 +58,12 @@ class TelegramClient
     public static function keyboard(array $rows): array
     {
         return ['reply_markup' => ['inline_keyboard' => $rows]];
+    }
+
+    public function sendDocument(int $chatId, string $filename, string $content, string $caption = ''): array
+    {
+        return $this->call('sendDocument', array_filter(['chat_id' => $chatId, 'caption' => $caption]),
+            timeout: 60, files: ['document' => [$filename, $content]]);
     }
 
     public function sendMessage(int $chatId, string $html, array $extra = []): array
