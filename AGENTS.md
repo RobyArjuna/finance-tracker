@@ -21,6 +21,18 @@ docker run --rm --network app_default --env-file .env -e DB_DATABASE=finance_tes
 
 Test memakai database `finance_test`. Wajib `-e DB_DATABASE=finance_test`: env container menang atas `phpunit.xml`. `tests/TestCase.php` menolak jalan bila nama DB tidak berakhiran `_test`. Database ini dibuat otomatis oleh `docker/postgres-init/` saat volume Postgres pertama kali dibuat.
 
+## Data
+
+- `transactions` → `categories` lewat FK komposit `(category_id, type)`, jadi tipe transaksi selalu sama dengan tipe kategori. `amount > 0` dijaga `CHECK`.
+- `weekly_period_id` diisi otomatis oleh `Transaction::saving` lewat `App\Services\WeeklyPeriodService` (juga saat tanggal diedit). Anchor: `config/finance.php`.
+- `monthly_budgets.category_id` null = budget total bulan itu (unik per bulan, `NULLS NOT DISTINCT`).
+- `report_logs` unik per `(telegram_user_id, type, period_start)` untuk mencegah laporan dobel.
+- Kategori default di `CategorySeeder` (idempoten), dijalankan setiap deploy.
+
+## Catatan test
+
+- Di test, `$this->seed(...)` tidak mengisi data (terlihat di Laravel 13.45). Panggil seeder langsung: `(new CategorySeeder)->run()`.
+
 ## Rahasia
 
 `.env` tidak masuk git (password DB, `APP_KEY`, token bot Telegram). Jangan tampilkan nilainya.

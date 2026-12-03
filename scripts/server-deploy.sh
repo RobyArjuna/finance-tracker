@@ -26,7 +26,7 @@ if ! grep -q '^APP_KEY=base64:' .env; then
 fi
 
 sudo docker compose up -d --wait postgres
-sudo docker compose run --rm -T scheduler php artisan migrate --force
+sudo docker compose run --rm -T scheduler sh -c 'php artisan migrate --force && php artisan db:seed --force'
 sudo docker compose up -d
 sudo docker compose ps --format 'table {{.Service}}\t{{.Status}}'
 
