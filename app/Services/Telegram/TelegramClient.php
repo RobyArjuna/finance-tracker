@@ -60,6 +60,17 @@ class TelegramClient
         return ['reply_markup' => ['inline_keyboard' => $rows]];
     }
 
+    public function editMessageText(int $chatId, int $messageId, string $html, array $extra = []): array
+    {
+        return $this->call('editMessageText', [
+            'chat_id' => $chatId,
+            'message_id' => $messageId,
+            'text' => $html,
+            'parse_mode' => 'HTML',
+            ...$extra,
+        ]);
+    }
+
     public function sendDocument(int $chatId, string $filename, string $content, string $caption = ''): array
     {
         return $this->call('sendDocument', array_filter(['chat_id' => $chatId, 'caption' => $caption]),
