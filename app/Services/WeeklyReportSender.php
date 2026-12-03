@@ -32,7 +32,11 @@ class WeeklyReportSender
         $result = ['sent' => 0, 'skipped' => 0, 'failed' => 0];
         $period = $this->periods->forNumber($week);
 
-        foreach (TelegramUser::with('user')->get() as $recipient) {
+        $recipients = TelegramUser::with('user')
+            ->whereIn('telegram_id', config('services.telegram.allowed_ids'))
+            ->get();
+
+        foreach ($recipients as $recipient) {
             ReportLog::createOrFirst(
                 ['telegram_user_id' => $recipient->id, 'type' => 'weekly', 'period_start' => $period->start_date->toDateString()],
                 ['period_end' => $period->end_date->toDateString(), 'weekly_period_id' => $period->id],

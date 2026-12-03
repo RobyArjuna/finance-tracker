@@ -92,7 +92,34 @@ class MessageParserTest extends TestCase
 
     public static function invalidAmounts(): array
     {
-        return [['pengeluaran 25000,5 makan'], ['pengeluaran 0 makan'], ['pengeluaran 99999999999999999 makan']];
+        return [
+            ['pengeluaran 25000,5 makan'],
+            ['pengeluaran 0 makan'],
+            ['pengeluaran 99999999999999999 makan'],
+            ['pengeluaran 1,0000000000000000000jt makan'], // unbounded fraction must not crash
+        ];
+    }
+
+    public function test_suffix_makes_the_separator_a_decimal(): void
+    {
+        $this->assertSame(1250000, $this->parser->parse('pengeluaran 1,250jt makan', $this->today)->amount);
+        $this->assertSame(1250000, $this->parser->parse('pengeluaran 1.250.000 makan', $this->today)->amount);
+    }
+
+    public function test_date_without_year_never_lands_months_in_the_future(): void
+    {
+        $jan2 = CarbonImmutable::parse('2027-01-02');
+
+        $this->assertSame('2026-12-28', $this->parser->parse('pengeluaran 10000 makan tgl 28/12', $jan2)->date->toDateString());
+        $this->assertSame('2026-12-28', $this->parser->parse('pengeluaran 10000 makan tgl 28/12', $this->today)->date->toDateString());
+    }
+
+    public function test_question_words_with_an_amount_are_a_transaction(): void
+    {
+        $p = $this->parser->parse('pengeluaran 50rb top up saldo', $this->today);
+
+        $this->assertSame('transaction', $p->intent);
+        $this->assertSame(50000, $p->amount);
     }
 
     #[DataProvider('invalidAmounts')]

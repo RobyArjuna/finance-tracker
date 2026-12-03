@@ -95,29 +95,46 @@ class BudgetService
      */
     public function newNotifications(User $user, array $months): array
     {
-        $messages = [];
+        return array_map(function (array $n) {
+            ($n['record'])();
+
+            return $n['text'];
+        }, $this->pendingNotifications($user, $months));
+    }
+
+    /**
+     * Notifications not sent yet. Call 'record' after the message was delivered.
+     *
+     * @param  list<string>  $months  Y-m
+     * @return list<array{text: string, record: callable}>
+     */
+    public function pendingNotifications(User $user, array $months): array
+    {
+        $pending = [];
 
         foreach (array_unique($months) as $month) {
             foreach ($this->status($user, $month) as $s) {
                 $budget = $s['budget'];
                 $reached = array_filter(self::THRESHOLDS, fn (int $t) => $s['spent'] * 100 >= $budget->amount * $t);
-                if ($reached === []) {
+                $sent = $budget->notifications()->pluck('threshold')->all();
+                $new = array_diff($reached, $sent);
+                if ($new === []) {
                     continue;
                 }
 
-                // Notify only the highest newly reached threshold, but mark all reached ones as sent.
-                $new = array_filter($reached, fn (int $t) => BudgetNotification::createOrFirst(
-                    ['monthly_budget_id' => $budget->id, 'threshold' => $t],
-                    ['sent_at' => now()],
-                )->wasRecentlyCreated);
-
-                if ($new !== []) {
-                    $messages[] = $this->notificationText($s, max($new), $month);
-                }
+                // One message for the highest new threshold; recording marks every reached threshold as sent.
+                $pending[] = [
+                    'text' => $this->notificationText($s, max($new), $month),
+                    'record' => function () use ($budget, $new) {
+                        foreach ($new as $t) {
+                            BudgetNotification::createOrFirst(['monthly_budget_id' => $budget->id, 'threshold' => $t], ['sent_at' => now()]);
+                        }
+                    },
+                ];
             }
         }
 
-        return $messages;
+        return $pending;
     }
 
     private function notificationText(array $s, int $threshold, string $month): string

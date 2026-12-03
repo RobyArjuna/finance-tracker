@@ -2,9 +2,9 @@
 
 namespace App\Services\Telegram;
 
-use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Support\Facades\Http;
 use RuntimeException;
+use Throwable;
 
 /** Thin wrapper over the Telegram Bot API. The token never leaves this class or appears in errors. */
 class TelegramClient
@@ -22,8 +22,8 @@ class TelegramClient
             $response = Http::asJson()
                 ->timeout($timeout)
                 ->post("https://api.telegram.org/bot{$this->token}/{$method}", $params);
-        } catch (ConnectionException $e) {
-            // The exception message contains the request URL, which contains the token.
+        } catch (Throwable $e) {
+            // HTTP client exception messages can contain the request URL, which contains the token.
             throw new RuntimeException("Telegram {$method} failed: ".str_replace($this->token, '***', $e->getMessage()));
         }
 

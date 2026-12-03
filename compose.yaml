@@ -1,8 +1,13 @@
 # Docker Compose reads ./.env for ${...} interpolation; the same file is Laravel's .env.
+x-logging: &logging
+  driver: json-file
+  options: { max-size: "10m", max-file: "3" } # keep container logs from filling the disk
+
 services:
   postgres:
     image: postgres:18-alpine
     restart: unless-stopped
+    logging: *logging
     environment:
       POSTGRES_DB: ${DB_DATABASE}
       POSTGRES_USER: ${DB_USERNAME}
@@ -22,6 +27,7 @@ services:
     build: .
     image: finance-app
     restart: unless-stopped
+    logging: *logging
     env_file: .env
     command: ["php", "artisan", "schedule:work"]
     depends_on:
@@ -31,6 +37,7 @@ services:
   bot:
     image: finance-app
     restart: unless-stopped
+    logging: *logging
     env_file: .env
     command: ["php", "artisan", "telegram:poll"]
     stop_grace_period: 40s # lets the current long poll (25 s) finish on shutdown

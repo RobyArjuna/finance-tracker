@@ -19,7 +19,7 @@ docker build --build-arg INSTALL_DEV=1 -t finance-app:test .
 docker run --rm --network app_default --env-file .env -e DB_DATABASE=finance_test finance-app:test vendor/bin/phpunit
 ```
 
-Test memakai database `finance_test`. Wajib `-e DB_DATABASE=finance_test`: env container menang atas `phpunit.xml`. `tests/TestCase.php` menolak jalan bila nama DB tidak berakhiran `_test`. Database ini dibuat otomatis oleh `docker/postgres-init/` saat volume Postgres pertama kali dibuat.
+Test memakai database `finance_test`. Wajib `-e DB_DATABASE=finance_test`: env container menang atas `phpunit.xml`. `tests/TestCase.php` menolak jalan bila nama DB tidak berakhiran `_test` (dicek di `setUpTraits()`, sebelum `RefreshDatabase` menyentuh DB). Database ini dibuat otomatis oleh `docker/postgres-init/` saat volume Postgres pertama kali dibuat.
 
 ## Data
 
@@ -42,6 +42,7 @@ Test memakai database `finance_test`. Wajib `-e DB_DATABASE=finance_test`: env c
 - `App\Telegram\Bot`: allowlist `TELEGRAM_ALLOWED_IDS`, rate limit 30 pesan/menit, perintah (`/start` `/help` `/add` `/today` `/week` `/month` `/balance` `/history` `/categories` `/budget` `/report` `/ubah` `/hapus` `/batal`), draft transaksi di `telegram_users.state`, konfirmasi lewat tombol inline sebelum menyimpan.
 - `App\Telegram\MessageParser`: parser berbasis aturan (nominal `25000`/`25.000`/`25rb`/`6,5jt`, jenis, kategori + sinonim, tanggal `kemarin`/`tgl 1/12`/`28 november`, pertanyaan periode). Tambah sinonim kategori di konstanta `SYNONYMS`.
 - Budget: `App\Services\BudgetService` (total atau per kategori pengeluaran, per bulan). `/budget`, `/budget 5jt`, `/budget makanan 1,5jt`, `/budget 2027-01 …`, `/budget hapus [kategori]`. Notifikasi 80% dan 100% dikirim sekali per budget setelah transaksi disimpan/diubah (tabel `budget_notifications`); mengubah nominal budget mengaktifkan ulang notifikasinya.
+- Hanya chat privat yang dilayani (grup diabaikan). Tombol "Simpan" membawa nonce (`ok:<nonce>`) agar tombol lama tidak menyimpan draft yang lebih baru. Balasan "Akses ditolak" maksimal sekali per jam per ID.
 - User pertama kali chat (dan ada di allowlist) otomatis dibuatkan `User` + `TelegramUser`.
 
 ## Catatan test

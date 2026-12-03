@@ -45,16 +45,23 @@ class Bot
         $callback = $update['callback_query'] ?? null;
         $message = $update['message'] ?? null;
         $from = $callback['from'] ?? $message['from'] ?? null;
-        $chatId = $callback['message']['chat']['id'] ?? $message['chat']['id'] ?? null;
+        $chat = $callback['message']['chat'] ?? $message['chat'] ?? null;
 
-        if ($from === null || $chatId === null || ($message !== null && ! isset($message['text']))) {
+        if ($from === null || $chat === null || ($message !== null && ! isset($message['text']))) {
             return; // stickers, photos, joins, ...
         }
-        $this->chatId = (int) $chatId;
+        // Private chats only: in a group, financial replies would reach every member.
+        if (($chat['type'] ?? null) !== 'private') {
+            return;
+        }
+        $this->chatId = (int) $chat['id'];
 
         if (! in_array((int) $from['id'], config('services.telegram.allowed_ids'), true)) {
-            Log::notice('Telegram access denied', ['telegram_id' => $from['id']]);
-            $this->reply("⛔ Akses ditolak. ID Telegram Anda: <code>{$from['id']}</code>");
+            // At most one denial reply per ID per hour, so strangers cannot flood the bot's outgoing queue.
+            if (RateLimiter::attempt('telegram-denied:'.$from['id'], 1, fn () => true, 3600)) {
+                Log::notice('Telegram access denied', ['telegram_id' => $from['id']]);
+                $this->reply("⛔ Akses ditolak. ID Telegram Anda: <code>{$from['id']}</code>");
+            }
 
             return;
         }
@@ -197,7 +204,13 @@ class Bot
 
         if ($data === 'cancel') {
             $this->cancel($tu);
-        } elseif ($data === 'ok' && ($state['awaiting'] ?? null) === 'confirm') {
+        } elseif (str_starts_with($data, 'ok:') && ($state['awaiting'] ?? null) === 'confirm') {
+            // The nonce ties the button to the prompt it was shown with; older "Simpan" buttons are ignored.
+            if (! hash_equals((string) ($state['nonce'] ?? ''), substr($data, 3))) {
+                $this->reply('Tombol ini sudah kedaluwarsa. Gunakan konfirmasi terbaru.');
+
+                return;
+            }
             $this->commit($tu);
         } elseif (str_starts_with($data, 'type:') && TransactionType::tryFrom(substr($data, 5))) {
             $this->updateDraft($tu, ['type' => substr($data, 5), 'category_id' => null]);
@@ -246,9 +259,10 @@ class Bot
             }
         }
 
-        $this->saveState($tu, [...$state, 'awaiting' => 'confirm']);
+        $nonce = Str::random(12);
+        $this->saveState($tu, [...$state, 'awaiting' => 'confirm', 'nonce' => $nonce]);
         $this->reply($this->confirmText($tu, $state), TelegramClient::keyboard([[
-            ['text' => '✅ Simpan', 'callback_data' => 'ok'],
+            ['text' => '✅ Simpan', 'callback_data' => "ok:{$nonce}"],
             ['text' => '❌ Batal', 'callback_data' => 'cancel'],
         ]]));
     }
@@ -480,8 +494,10 @@ class Bot
     /** @param  list<string>  $months */
     private function sendBudgetAlerts(User $user, array $months): void
     {
-        foreach ($this->budgets->newNotifications($user, $months) as $text) {
+        // Each alert is recorded only once its message is delivered, so a failed send is retried next time.
+        foreach ($this->budgets->pendingNotifications($user, $months) as ['text' => $text, 'record' => $record]) {
             $this->reply($text);
+            $record();
         }
     }
 
