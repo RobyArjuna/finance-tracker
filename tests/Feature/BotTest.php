@@ -1,0 +1,304 @@
+<?php
+
+namespace Tests\Feature;
+
+use App\Models\Category;
+use App\Models\TelegramUser;
+use App\Models\Transaction;
+use App\Services\Telegram\TelegramClient;
+use App\Telegram\Bot;
+use Database\Seeders\CategorySeeder;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\Client\Request;
+use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\Http;
+use Tests\TestCase;
+
+class BotTest extends TestCase
+{
+    use RefreshDatabase;
+
+    private const OWNER = 1001;
+
+    private int $updateId = 0;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        (new CategorySeeder)->run();
+        config(['services.telegram.token' => 'TEST-TOKEN', 'services.telegram.allowed_ids' => [self::OWNER]]);
+        $this->app->forgetInstance(TelegramClient::class);
+        Http::fake(['api.telegram.org/*' => Http::response(['ok' => true, 'result' => []])]);
+        Carbon::setTestNow(Carbon::parse('2026-12-03 12:00', 'Asia/Jakarta'));
+    }
+
+    protected function tearDown(): void
+    {
+        Carbon::setTestNow();
+        parent::tearDown();
+    }
+
+    private function send(string $text, int $from = self::OWNER): void
+    {
+        app(Bot::class)->handle([
+            'update_id' => ++$this->updateId,
+            'message' => ['message_id' => $this->updateId, 'from' => ['id' => $from, 'first_name' => 'Roby'], 'chat' => ['id' => $from, 'type' => 'private'], 'text' => $text],
+        ]);
+    }
+
+    private function tap(string $data, int $from = self::OWNER): void
+    {
+        app(Bot::class)->handle([
+            'update_id' => ++$this->updateId,
+            'callback_query' => ['id' => 'cb'.$this->updateId, 'from' => ['id' => $from], 'data' => $data, 'message' => ['chat' => ['id' => $from]]],
+        ]);
+    }
+
+    /** Text of the last sendMessage call. */
+    private function lastReply(): string
+    {
+        $texts = collect(Http::recorded())
+            ->map(fn ($pair) => $pair[0])
+            ->filter(fn (Request $r) => str_ends_with($r->url(), '/sendMessage'))
+            ->map(fn (Request $r) => $r['text']);
+
+        return (string) $texts->last();
+    }
+
+    private function lastKeyboard(): array
+    {
+        $req = collect(Http::recorded())->map(fn ($p) => $p[0])
+            ->filter(fn (Request $r) => str_ends_with($r->url(), '/sendMessage'))->last();
+
+        return collect($req['reply_markup']['inline_keyboard'] ?? [])->flatten(1)->pluck('callback_data')->all();
+    }
+
+    private function catId(string $type, string $name): int
+    {
+        return Category::where(['type' => $type, 'name' => $name])->sole()->id;
+    }
+
+    // --- authorization ---
+
+    public function test_unknown_users_are_rejected_and_nothing_is_stored(): void
+    {
+        $this->send('Pengeluaran 25000 makan siang', from: 666);
+        $this->tap('ok', from: 666);
+
+        $this->assertStringContainsString('Akses ditolak', $this->lastReply());
+        $this->assertStringContainsString('666', $this->lastReply());
+        $this->assertSame(0, TelegramUser::count());
+        $this->assertSame(0, Transaction::count());
+    }
+
+    public function test_rate_limit(): void
+    {
+        for ($i = 0; $i < Bot::RATE_LIMIT_PER_MINUTE + 5; $i++) {
+            $this->send('/help');
+        }
+
+        $sent = collect(Http::recorded())->filter(fn ($p) => str_ends_with($p[0]->url(), '/sendMessage'))->count();
+        $this->assertSame(Bot::RATE_LIMIT_PER_MINUTE, $sent);
+    }
+
+    // --- natural-language transactions ---
+
+    public function test_full_message_asks_for_confirmation_then_saves(): void
+    {
+        $this->send('Pengeluaran 25000 makan siang kategori makanan');
+
+        $this->assertStringContainsString('Simpan transaksi ini?', $this->lastReply());
+        $this->assertStringContainsString('Rp 25.000', $this->lastReply());
+        $this->assertSame(['ok', 'cancel'], $this->lastKeyboard());
+        $this->assertSame(0, Transaction::count(), 'nothing is saved before confirmation');
+
+        $this->tap('ok');
+
+        $tx = Transaction::sole();
+        $this->assertSame(25000, $tx->amount);
+        $this->assertSame('makan siang', $tx->description);
+        $this->assertSame('2026-12-03', $tx->transaction_date->toDateString());
+        $this->assertSame('telegram', $tx->source);
+        $this->assertStringContainsString('Tersimpan', $this->lastReply());
+        $this->assertStringContainsString('WEEK 01', $this->lastReply());
+        $this->assertNull(TelegramUser::sole()->state);
+    }
+
+    public function test_double_tap_on_save_stores_once(): void
+    {
+        $this->send('Pemasukan 6500000 gaji');
+        $this->tap('ok');
+        $this->tap('ok');
+
+        $this->assertSame(1, Transaction::count());
+        $this->assertSame(6500000, Transaction::sole()->amount);
+    }
+
+    public function test_cancel(): void
+    {
+        $this->send('Pengeluaran 50000 bensin transportasi');
+        $this->tap('cancel');
+        $this->tap('ok');
+
+        $this->assertSame(0, Transaction::count());
+    }
+
+    public function test_missing_amount_and_category_are_asked(): void
+    {
+        $this->send('pengeluaran sesuatu');
+        $this->assertStringContainsString('Berapa nominalnya', $this->lastReply());
+
+        $this->send('dua puluh');
+        $this->assertStringContainsString('Nominal tidak valid', $this->lastReply());
+
+        $this->send('15rb');
+        $this->assertStringContainsString('Kategorinya apa', $this->lastReply());
+        $this->assertContains('cat:'.$this->catId('expense', 'Belanja'), $this->lastKeyboard());
+        $this->assertNotContains('cat:'.$this->catId('income', 'Gaji'), $this->lastKeyboard());
+
+        $this->tap('cat:'.$this->catId('expense', 'Belanja'));
+        $this->assertStringContainsString('Simpan transaksi ini?', $this->lastReply());
+
+        $this->tap('ok');
+        $tx = Transaction::sole();
+        $this->assertSame(15000, $tx->amount);
+        $this->assertSame('Belanja', $tx->category->name);
+    }
+
+    public function test_missing_type_is_asked(): void
+    {
+        $this->send('100000 sesuatu');
+        $this->assertSame(['type:income', 'type:expense'], $this->lastKeyboard());
+
+        $this->tap('type:income');
+        $this->assertStringContainsString('Kategorinya apa', $this->lastReply());
+
+        $this->send('hadiah');
+        $this->tap('ok');
+        $this->assertSame('Hadiah', Transaction::sole()->category->name);
+    }
+
+    public function test_tampered_category_callback_is_rejected_by_validation(): void
+    {
+        $this->send('pengeluaran 10000 sesuatu');
+        $this->tap('cat:'.$this->catId('income', 'Gaji')); // not offered for expenses
+        $this->tap('ok');
+
+        $this->assertSame(0, Transaction::count());
+        $this->assertStringContainsString('Gagal menyimpan', $this->lastReply());
+    }
+
+    public function test_historical_date_goes_to_its_week(): void
+    {
+        $this->send('pengeluaran 20000 makan tgl 29/11');
+        $this->tap('ok');
+
+        $this->assertSame('WEEK 00', Transaction::sole()->weeklyPeriod->label());
+    }
+
+    // --- edit / delete ---
+
+    public function test_edit_and_delete(): void
+    {
+        $this->send('pengeluaran 20000 makan');
+        $this->tap('ok');
+        $id = Transaction::sole()->id;
+
+        $this->send("/ubah {$id} 35000 tgl 7/12");
+        $this->assertStringContainsString('Simpan perubahan', $this->lastReply());
+        $this->tap('ok');
+        $tx = Transaction::sole();
+        $this->assertSame(35000, $tx->amount);
+        $this->assertSame('WEEK 02', $tx->weeklyPeriod->label());
+
+        $this->send("/hapus {$id}");
+        $this->assertStringContainsString('Hapus transaksi ini?', $this->lastReply());
+        $this->tap('ok');
+        $this->assertSame(0, Transaction::count());
+    }
+
+    public function test_cannot_touch_another_users_transaction(): void
+    {
+        config(['services.telegram.allowed_ids' => [self::OWNER, 2002]]);
+        $this->send('pengeluaran 20000 makan');
+        $this->tap('ok');
+        $id = Transaction::sole()->id;
+
+        $this->send("/hapus {$id}", from: 2002);
+
+        $this->assertStringContainsString('tidak ditemukan', $this->lastReply());
+        $this->assertSame(1, Transaction::count());
+    }
+
+    // --- read-only commands and questions ---
+
+    public function test_commands_respond(): void
+    {
+        $this->send('pemasukan 6500000 gaji');
+        $this->tap('ok');
+        $this->send('pengeluaran 25000 makan siang');
+        $this->tap('ok');
+
+        $this->send('/start');
+        $this->assertStringContainsString('Pencatat Keuangan', $this->lastReply());
+
+        $this->send('/today');
+        $this->assertStringContainsString('Rp 25.000', $this->lastReply());
+        $this->assertStringContainsString('Rp 6.500.000', $this->lastReply());
+
+        $this->send('/week');
+        $this->assertStringContainsString('WEEK 01', $this->lastReply());
+
+        $this->send('/week 0');
+        $this->assertStringContainsString('WEEK 00', $this->lastReply());
+
+        $this->send('/month');
+        $this->assertStringContainsString('Desember 2026', $this->lastReply());
+
+        $this->send('/balance');
+        $this->assertStringContainsString('Saldo: <b>Rp 6.475.000</b>', $this->lastReply());
+
+        $this->send('/history');
+        $this->assertStringContainsString('makan siang', $this->lastReply());
+
+        $this->send('/categories');
+        $this->assertStringContainsString('Kebutuhan Rumah', $this->lastReply());
+
+        $this->send('/report');
+        $this->assertStringContainsString('WEEK 00', $this->lastReply()); // last week
+
+        $this->send('/report 2026-12');
+        $this->assertStringContainsString('Desember 2026', $this->lastReply());
+
+        $this->send('/nope');
+        $this->assertStringContainsString('Perintah tidak dikenal', $this->lastReply());
+    }
+
+    public function test_natural_language_questions(): void
+    {
+        $this->send('pengeluaran 25000 makan siang');
+        $this->tap('ok');
+
+        $this->send('Berapa pengeluaran saya minggu ini?');
+        $this->assertStringContainsString('WEEK 01', $this->lastReply());
+        $this->assertStringContainsString('Pengeluaran: <b>Rp 25.000</b>', $this->lastReply());
+
+        $this->send('Berikan laporan WEEK 01');
+        $this->assertStringContainsString('Laporan Mingguan — WEEK 01', $this->lastReply());
+    }
+
+    public function test_unknown_text_gets_help(): void
+    {
+        $this->send('halo');
+
+        $this->assertStringContainsString('belum mengerti', $this->lastReply());
+    }
+
+    public function test_token_is_only_used_in_the_api_url(): void
+    {
+        $this->send('/help');
+
+        Http::assertSent(fn (Request $r) => str_contains($r->url(), '/botTEST-TOKEN/')
+            && ! str_contains(json_encode($r->data()), 'TEST-TOKEN'));
+    }
+}

@@ -7,7 +7,7 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 
-#[Fillable(['user_id', 'telegram_id', 'chat_id', 'username'])]
+#[Fillable(['user_id', 'telegram_id', 'chat_id', 'username', 'state'])]
 class TelegramUser extends Model
 {
     protected function casts(): array
@@ -15,6 +15,7 @@ class TelegramUser extends Model
         return [
             'telegram_id' => 'integer',
             'chat_id' => 'integer',
+            'state' => 'array',
         ];
     }
 
