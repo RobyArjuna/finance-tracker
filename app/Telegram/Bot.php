@@ -8,6 +8,7 @@ use App\Models\TelegramUser;
 use App\Models\Transaction;
 use App\Models\User;
 use App\Reports\ReportFormatter;
+use App\Services\AccountService;
 use App\Services\BudgetService;
 use App\Services\ReportService;
 use App\Services\Telegram\TelegramClient;
@@ -38,6 +39,7 @@ class Bot
         private readonly ReportService $reports,
         private readonly ReportFormatter $formatter,
         private readonly BudgetService $budgets,
+        private readonly AccountService $accounts,
     ) {}
 
     public function handle(array $update): void
@@ -128,6 +130,30 @@ class Bot
 
             return;
         }
+        if ($awaiting === 'account') {
+            $accountId = $this->parser->parseAccount($text, $this->accounts->names($tu->user));
+            if ($accountId === null) {
+                $this->askAccount($tu->user, 'Rekening tidak dikenal. Pilih salah satu, atau ketuk ➕ Lainnya untuk menambah:');
+
+                return;
+            }
+            $this->updateDraft($tu, ['account_id' => $accountId]);
+
+            return;
+        }
+        if ($awaiting === 'account_name') {
+            try {
+                $account = $this->accounts->create($tu->user, $text);
+            } catch (ValidationException $e) {
+                $this->reply(e($e->validator->errors()->first()).' Tulis nama lain, atau ketik <code>batal</code>.');
+
+                return;
+            }
+            $this->reply('✅ Rekening <b>'.e($account->name).'</b> ditambahkan.');
+            $this->updateDraft($tu, ['account_id' => $account->id]);
+
+            return;
+        }
 
         $this->onFreeText($tu, $text);
     }
@@ -142,7 +168,8 @@ class Bot
             'today' => $this->sendToday($tu->user),
             'week' => $this->sendWeek($tu->user, $args === '' ? $this->reports->currentWeek() : $this->weekArg($args)),
             'month' => $this->sendMonth($tu->user, $args === '' ? CarbonImmutable::today()->format('Y-m') : $args),
-            'balance' => $this->sendBalance($tu->user),
+            'balance', 'saldo' => $this->sendBalance($tu->user),
+            'rekening', 'akun' => $this->onAccount($tu->user, $args),
             'history' => $this->sendHistory($tu->user, max(1, (int) ($args ?: 1))),
             'categories' => $this->sendCategories(),
             'budget' => $this->onBudget($tu->user, $args),
@@ -156,7 +183,7 @@ class Bot
 
     private function onFreeText(TelegramUser $tu, string $text, bool $forceTransaction = false): void
     {
-        $parsed = $this->parser->parse($text);
+        $parsed = $this->parser->parse($text, null, $this->accounts->names($tu->user));
 
         if ($parsed->intent === 'query' && ! $forceTransaction) {
             match ($parsed->period) {
@@ -181,6 +208,7 @@ class Bot
                 'type' => $parsed->type?->value,
                 'amount' => $parsed->amount,
                 'category_id' => $parsed->categoryId,
+                'account_id' => $parsed->accountId,
                 'transaction_date' => ($parsed->date ?? CarbonImmutable::today())->toDateString(),
                 'description' => $parsed->description,
             ],
@@ -216,6 +244,14 @@ class Bot
             $this->updateDraft($tu, ['type' => substr($data, 5), 'category_id' => null]);
         } elseif (str_starts_with($data, 'cat:') && ctype_digit(substr($data, 4))) {
             $this->updateDraft($tu, ['category_id' => (int) substr($data, 4)]);
+        } elseif ($data === 'acc:new' && ($state['awaiting'] ?? null) === 'account') {
+            $this->saveState($tu, [...$state, 'awaiting' => 'account_name']);
+            $this->reply('Tulis nama rekening baru, misalnya <code>Jago</code> atau <code>SeaBank</code>. Ketik <code>batal</code> untuk membatalkan.');
+        } elseif (str_starts_with($data, 'acc:') && ctype_digit(substr($data, 4)) && ($state['awaiting'] ?? null) === 'account') {
+            $id = (int) substr($data, 4);
+            if (array_key_exists($id, $this->accounts->names($tu->user))) {
+                $this->updateDraft($tu, ['account_id' => $id]);
+            }
         }
     }
 
@@ -259,6 +295,13 @@ class Bot
             }
         }
 
+        if (in_array($state['mode'], ['create', 'edit'], true) && ($d['account_id'] ?? null) === null) {
+            $this->saveState($tu, [...$state, 'awaiting' => 'account']);
+            $this->askAccount($tu->user, ($d['type'] ?? null) === 'income' ? 'Masuk ke rekening mana?' : 'Dibayar dari rekening mana?');
+
+            return;
+        }
+
         $nonce = Str::random(12);
         $this->saveState($tu, [...$state, 'awaiting' => 'confirm', 'nonce' => $nonce]);
         $this->reply($this->confirmText($tu, $state), TelegramClient::keyboard([[
@@ -286,6 +329,7 @@ class Bot
             'Jenis: '.$type->label(),
             'Nominal: <b>'.ReportFormatter::rupiah((int) $d['amount']).'</b>',
             'Kategori: '.e($category?->name ?? '-'),
+            'Rekening: '.e($this->accounts->names($tu->user)[$d['account_id'] ?? 0] ?? '-'),
             'Tanggal: '.ReportFormatter::date(CarbonImmutable::parse($d['transaction_date']), 'l, j M Y'),
             'Keterangan: '.e($d['description'] ?? '-'),
         ]);
@@ -344,7 +388,7 @@ class Bot
             return;
         }
 
-        $parsed = $this->parser->parse($m[2]);
+        $parsed = $this->parser->parse($m[2], null, $this->accounts->names($tu->user));
         if ($parsed->amountInvalid) {
             $this->reply('Nominal tidak valid: harus bilangan bulat rupiah lebih dari 0.');
 
@@ -355,6 +399,7 @@ class Bot
             'type' => $parsed->type?->value,
             'amount' => $parsed->amount,
             'category_id' => $parsed->categoryId,
+            'account_id' => $parsed->accountId,
             'transaction_date' => $parsed->date?->toDateString(),
             'description' => $parsed->description,
         ], fn ($v) => $v !== null);
@@ -372,6 +417,7 @@ class Bot
                 'type' => $tx->type->value,
                 'amount' => $tx->amount,
                 'category_id' => $tx->category_id,
+                'account_id' => $tx->account_id,
                 'transaction_date' => $tx->transaction_date->toDateString(),
                 'description' => $tx->description,
                 ...$changes,
@@ -403,6 +449,89 @@ class Bot
             ->chunk(3)->map(fn ($row) => $row->values()->all())->values()->all();
 
         $this->reply($question, TelegramClient::keyboard($buttons));
+    }
+
+    private function askAccount(User $user, string $question): void
+    {
+        $buttons = collect($this->accounts->names($user))
+            ->map(fn (string $name, int $id) => ['text' => $name, 'callback_data' => "acc:{$id}"])
+            ->values()->chunk(3)->map(fn ($row) => $row->values()->all())->values()->all();
+        $buttons[] = [['text' => '➕ Lainnya', 'callback_data' => 'acc:new']];
+
+        $this->reply($question, TelegramClient::keyboard($buttons));
+    }
+
+    // ---------------------------------------------------------------- accounts
+
+    /**
+     * /rekening                      balances (same as /saldo)
+     * /rekening tambah Jago [saldo]  new account, optionally with its current balance
+     * /rekening saldo BCA 5jt        set the account's balance to this amount now
+     * /rekening hapus Jago           remove an account that has no transactions
+     */
+    private function onAccount(User $user, string $args): void
+    {
+        if ($args === '') {
+            $this->sendBalance($user);
+
+            return;
+        }
+        if (! preg_match('/^(tambah|add|saldo|hapus|delete)\s+(.+)$/isu', $args, $m)) {
+            $this->reply("Format:\n<code>/rekening tambah Jago 500rb</code> – rekening baru (saldo awal opsional)\n<code>/rekening saldo BCA 5jt</code> – atur saldo rekening sekarang\n<code>/rekening hapus Jago</code> – hapus rekening tanpa transaksi\n<code>/saldo</code> – lihat semua saldo");
+
+            return;
+        }
+
+        $action = mb_strtolower($m[1]);
+        [$name, $amount] = $this->splitNameAndAmount(trim($m[2]));
+
+        try {
+            if (in_array($action, ['tambah', 'add'], true)) {
+                $account = $this->accounts->create($user, $name, $amount ?? 0);
+                $this->reply('✅ Rekening <b>'.e($account->name).'</b> ditambahkan, saldo '.ReportFormatter::rupiah($account->opening_balance).'.');
+
+                return;
+            }
+
+            $account = $this->accounts->findByName($user, $name);
+            if ($account === null) {
+                $this->reply('Rekening <b>'.e($name).'</b> tidak ditemukan. Lihat /saldo.');
+
+                return;
+            }
+
+            if (in_array($action, ['hapus', 'delete'], true)) {
+                $this->accounts->delete($user, $account);
+                $this->reply('🗑 Rekening <b>'.e($account->name).'</b> dihapus.');
+
+                return;
+            }
+
+            if ($amount === null) {
+                $this->reply('Tulis saldonya, misalnya <code>/rekening saldo '.e($account->name).' 5jt</code>.');
+
+                return;
+            }
+            $this->accounts->setBalance($user, $account, $amount);
+            $this->reply('✅ Saldo <b>'.e($account->name).'</b> diatur ke <b>'.ReportFormatter::rupiah($amount).'</b>.');
+        } catch (ValidationException $e) {
+            $this->reply(e($e->validator->errors()->first()));
+        }
+    }
+
+    /** "Jago 500rb" → ["Jago", 500000]; "Jago" → ["Jago", null]. */
+    private function splitNameAndAmount(string $text): array
+    {
+        $parts = preg_split('/\s+/u', $text);
+        if (count($parts) > 1) {
+            $last = array_pop($parts);
+            $amount = $last === '0' ? 0 : $this->parser->parseAmount($last);
+            if ($amount !== null) {
+                return [implode(' ', $parts), $amount];
+            }
+        }
+
+        return [$text, null];
     }
 
     // ---------------------------------------------------------------- budgets
@@ -554,22 +683,23 @@ class Bot
 
     private function sendBalance(User $user): void
     {
-        $totals = $user->transactions()->toBase()
-            ->selectRaw("COALESCE(SUM(amount) FILTER (WHERE type = 'income'), 0) AS income")
-            ->selectRaw("COALESCE(SUM(amount) FILTER (WHERE type = 'expense'), 0) AS expense")
-            ->first();
-        $income = (int) $totals->income;
-        $expense = (int) $totals->expense;
+        $b = $this->accounts->balances($user);
         $month = $this->reports->monthly($user, CarbonImmutable::today()->format('Y-m'))->current;
 
-        $this->reply(implode("\n", [
-            '<b>Saldo (semua transaksi)</b>',
-            '💰 Total pemasukan: '.ReportFormatter::rupiah($income),
-            '💸 Total pengeluaran: '.ReportFormatter::rupiah($expense),
-            '🏦 Saldo: <b>'.ReportFormatter::rupiah($income - $expense).'</b>',
-            '',
-            'Bulan ini ('.e($month->label).'): '.ReportFormatter::rupiah($month->net()),
-        ]));
+        $lines = ['<b>Saldo</b>', ''];
+        foreach ($b['accounts'] as $row) {
+            $lines[] = '🏦 '.e($row['account']->name).': <b>'.ReportFormatter::rupiah($row['balance']).'</b>';
+        }
+        if ($b['unassigned'] !== null) {
+            $lines[] = '❔ Tanpa rekening: '.ReportFormatter::rupiah($b['unassigned']);
+        }
+        $lines[] = '';
+        $lines[] = 'Total: <b>'.ReportFormatter::rupiah($b['total']).'</b>';
+        $lines[] = 'Arus kas bulan ini ('.e($month->label).'): '.ReportFormatter::rupiah($month->net());
+        $lines[] = '';
+        $lines[] = 'Atur saldo: <code>/rekening saldo BCA 5jt</code> · Rekening baru: <code>/rekening tambah Jago</code>';
+
+        $this->reply(implode("\n", $lines));
     }
 
     private function sendHistory(User $user, int $page): void
@@ -610,10 +740,11 @@ class Bot
         <b>Pencatat Keuangan</b>
 
         Tulis transaksi dengan bahasa biasa:
-        <code>Pengeluaran 25000 makan siang kategori makanan</code>
-        <code>Pemasukan 6500000 gaji</code>
-        <code>Pengeluaran 50rb bensin kemarin</code>
+        <code>Pengeluaran 25000 makan siang kategori makanan dari bca</code>
+        <code>Pemasukan 6500000 gaji ke mandiri</code>
+        <code>Pengeluaran 50rb bensin kemarin shopee</code>
         <code>Pengeluaran 1,2jt listrik tgl 1/12</code>
+        Kalau rekening tidak disebut, bot akan menanyakan.
 
         Atau bertanya:
         <code>Berapa pengeluaran saya minggu ini?</code>
@@ -624,7 +755,8 @@ class Bot
         /today – ringkasan hari ini
         /week [n] – laporan minggu ini / WEEK n
         /month [yyyy-mm] – laporan bulanan
-        /balance – saldo
+        /saldo – saldo semua rekening
+        /rekening – tambah rekening / atur saldo
         /history [hal] – riwayat transaksi
         /ubah &lt;id&gt; … – ubah transaksi
         /hapus &lt;id&gt; – hapus transaksi
@@ -639,11 +771,12 @@ class Bot
 
     private function describe(Transaction $tx): string
     {
-        $tx->loadMissing('category', 'weeklyPeriod');
+        $tx->loadMissing('category', 'weeklyPeriod', 'account');
 
         return implode("\n", [
             "#{$tx->id} · ".$tx->type->label().' · <b>'.ReportFormatter::rupiah($tx->amount).'</b>',
             'Kategori: '.e($tx->category->name),
+            'Rekening: '.e($tx->account?->name ?? '-'),
             'Tanggal: '.ReportFormatter::date($tx->transaction_date, 'l, j M Y').' ('.$tx->weeklyPeriod->label().')',
             'Keterangan: '.e($tx->description ?? '-'),
         ]);
@@ -654,7 +787,7 @@ class Bot
         $sign = $tx->type === TransactionType::Expense ? '-' : '+';
 
         return "<code>#{$tx->id}</code> ".ReportFormatter::date($tx->transaction_date, 'j M').' · '
-            .e($tx->category->name).' · '.$sign.ReportFormatter::rupiah($tx->amount)
+            .e($tx->category->name).($tx->account ? ' ('.e($tx->account->name).')' : '').' · '.$sign.ReportFormatter::rupiah($tx->amount)
             .($tx->description ? ' · '.e(Str::limit($tx->description, 40)) : '');
     }
 
@@ -684,6 +817,7 @@ class Bot
                     'email' => "telegram-{$from['id']}@users.invalid",
                     'password' => Str::random(40), // never used: login is via Telegram allowlist only
                 ]);
+                $this->accounts->seedDefaults($user);
                 $tu = TelegramUser::create(['user_id' => $user->id, 'telegram_id' => $from['id'], 'chat_id' => $chatId]);
             }
             $tu->fill(['chat_id' => $chatId, 'username' => $from['username'] ?? null])->save();

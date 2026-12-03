@@ -36,6 +36,11 @@ class User extends Authenticatable
         return $this->hasMany(Transaction::class);
     }
 
+    public function accounts(): HasMany
+    {
+        return $this->hasMany(Account::class);
+    }
+
     public function telegramUsers(): HasMany
     {
         return $this->hasMany(TelegramUser::class);

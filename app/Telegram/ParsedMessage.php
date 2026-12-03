@@ -23,6 +23,7 @@ final class ParsedMessage
         public ?string $period = null, // today | week | month | balance
         public ?int $week = null,
         public ?string $month = null, // Y-m
+        public ?int $accountId = null,
     ) {}
 
     public function isEmptyTransaction(): bool

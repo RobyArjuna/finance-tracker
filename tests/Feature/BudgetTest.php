@@ -26,11 +26,14 @@ class BudgetTest extends TestCase
 
     private BudgetService $budgets;
 
+    private int $accountId;
+
     protected function setUp(): void
     {
         parent::setUp();
         (new CategorySeeder)->run();
         $this->user = User::factory()->create();
+        $this->accountId = $this->user->accounts()->create(['name' => 'BCA'])->id;
         $this->budgets = app(BudgetService::class);
     }
 
@@ -42,7 +45,8 @@ class BudgetTest extends TestCase
     private function spend(int $amount, string $date, string $category = 'Makanan', string $type = 'expense'): void
     {
         app(TransactionService::class)->create($this->user, [
-            'type' => $type, 'category_id' => $this->cat($type, $category), 'amount' => $amount, 'transaction_date' => $date,
+            'type' => $type, 'category_id' => $this->cat($type, $category), 'account_id' => $this->accountId,
+            'amount' => $amount, 'transaction_date' => $date,
         ]);
     }
 
@@ -237,14 +241,14 @@ class BudgetTest extends TestCase
         $this->botSetUp();
         $this->send('/budget makanan 100rb');
 
-        $this->send('pengeluaran 85000 makan siang');
+        $this->send('pengeluaran 85000 makan siang bca');
         $this->tapOk();
 
         $replies = $this->replies();
         $this->assertStringContainsString('Tersimpan', $replies[count($replies) - 2]);
         $this->assertStringContainsString('Budget Makanan sudah 85%', last($replies));
 
-        $this->send('pengeluaran 5000 kopi');
+        $this->send('pengeluaran 5000 kopi bca');
         $this->tapOk();
         $this->assertStringContainsString('Tersimpan', last($this->replies()), 'no repeated alert');
     }

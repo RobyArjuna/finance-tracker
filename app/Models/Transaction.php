@@ -8,7 +8,7 @@ use Illuminate\Database\Eloquent\Attributes\Fillable;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
-#[Fillable(['user_id', 'type', 'category_id', 'amount', 'transaction_date', 'description', 'source'])]
+#[Fillable(['user_id', 'type', 'category_id', 'account_id', 'amount', 'transaction_date', 'description', 'source'])]
 class Transaction extends Model
 {
     protected function casts(): array
@@ -39,6 +39,11 @@ class Transaction extends Model
     public function category(): BelongsTo
     {
         return $this->belongsTo(Category::class);
+    }
+
+    public function account(): BelongsTo
+    {
+        return $this->belongsTo(Account::class);
     }
 
     public function weeklyPeriod(): BelongsTo
