@@ -33,6 +33,6 @@ PHP tidak diinstal di PC maupun host server; semuanya di Docker.
 .\scripts\deploy.ps1 -Test    # sama, lalu jalankan seluruh test suite di server
 ```
 
-CI/CD (GitHub Actions: tes tiap PR, deploy otomatis saat push ke `main`): lihat [docs/ci-cd.md](docs/ci-cd.md).
+CI/CD (GitHub Actions: tes tiap PR, deploy otomatis saat merge ke `main`): lihat [docs/ci-cd.md](docs/ci-cd.md). Struktur branch dan alur PR: [docs/branching.md](docs/branching.md).
 
 Konfigurasi server, token bot, backup, dan restore: lihat `docs/06-finance-tracker.md` di repo dokumentasi server. Panduan untuk agen AI: `AGENTS.md`.
