@@ -65,7 +65,7 @@ class Bot
         }
         $this->chatId = (int) $chat['id'];
 
-        if (! in_array((int) $from['id'], config('services.telegram.allowed_ids'), true)) {
+        if (! config('services.telegram.public_demo') && ! in_array((int) $from['id'], config('services.telegram.allowed_ids'), true)) {
             // At most one denial reply per ID per hour, so strangers cannot flood the bot's outgoing queue.
             if (RateLimiter::attempt('telegram-denied:'.$from['id'], 1, fn () => true, 3600)) {
                 Log::notice('Telegram access denied', ['telegram_id' => $from['id']]);
@@ -829,7 +829,11 @@ class Bot
 
     private function helpText(): string
     {
-        return <<<'HTML'
+        $demo = config('services.telegram.public_demo')
+            ? "🧪 <b>Mode demo</b>: semua data dihapus setiap hari pukul 00:00 WIB. Jangan masukkan data keuangan asli.\n\n"
+            : '';
+
+        return $demo.<<<'HTML'
         <b>Pencatat Keuangan</b>
 
         Tulis transaksi dengan bahasa biasa:
