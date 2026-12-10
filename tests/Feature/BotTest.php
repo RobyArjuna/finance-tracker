@@ -11,6 +11,7 @@ use Database\Seeders\CategorySeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Tests\TestCase;
 
@@ -111,6 +112,43 @@ class BotTest extends TestCase
         $this->assertStringContainsString('666', $this->lastReply());
         $this->assertSame(0, TelegramUser::count());
         $this->assertSame(0, Transaction::count());
+    }
+
+    public function test_public_demo_lets_anyone_in_and_warns_on_start(): void
+    {
+        config(['services.telegram.public_demo' => true]);
+
+        $this->send('/start', from: 777);
+
+        $this->assertStringContainsString('Mode demo', $this->lastReply());
+        $this->assertSame(1, TelegramUser::count());
+    }
+
+    public function test_demo_reset_refuses_without_demo_flag_and_demo_database(): void
+    {
+        $this->send('/start');
+
+        $this->artisan('demo:reset')->assertExitCode(1); // flag off
+        config(['services.telegram.public_demo' => true]);
+        $this->artisan('demo:reset')->assertExitCode(1); // database is finance_test, not *_demo
+
+        $this->assertSame(1, TelegramUser::count());
+    }
+
+    public function test_demo_reset_wipes_user_data_but_keeps_categories(): void
+    {
+        $this->send('Pengeluaran 25000 makan siang dari bca');
+        $this->tap('ok');
+        $this->assertSame(1, Transaction::count());
+        $categories = Category::count();
+
+        config(['services.telegram.public_demo' => true]);
+        DB::connection()->setDatabaseName('finance_demo'); // only the name the guard reads; still the test DB
+        $this->artisan('demo:reset')->assertExitCode(0);
+
+        $this->assertSame(0, Transaction::count());
+        $this->assertSame(0, TelegramUser::count());
+        $this->assertSame($categories, Category::count());
     }
 
     public function test_denial_reply_is_rate_limited(): void

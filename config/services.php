@@ -39,6 +39,8 @@ return [
         'token' => env('TELEGRAM_BOT_TOKEN'),
         // Telegram user IDs allowed to use the bot (comma-separated in .env).
         'allowed_ids' => array_values(array_filter(array_map('intval', explode(',', (string) env('TELEGRAM_ALLOWED_IDS', ''))))),
+        // Public demo: anyone may chat; data is wiped daily by demo:reset (needs a *_demo database).
+        'public_demo' => (bool) env('TELEGRAM_PUBLIC_DEMO', false),
     ],
 
 ];

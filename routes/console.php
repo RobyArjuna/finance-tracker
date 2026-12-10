@@ -6,6 +6,7 @@ use App\Services\Telegram\TelegramClient;
 use App\Services\WeeklyReportSender;
 use App\Telegram\Bot;
 use Illuminate\Support\Facades\Artisan;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Schedule;
 
@@ -66,6 +67,24 @@ Artisan::command('telegram:poll {--timeout=25 : Long-polling timeout in seconds}
 
     $this->info('Stopped.');
 })->purpose('Run the Telegram bot (long polling)');
+
+Artisan::command('demo:reset', function () {
+    // Two guards, so a stray env flag can never wipe the production database.
+    if (! config('services.telegram.public_demo') || ! str_ends_with(DB::connection()->getDatabaseName(), '_demo')) {
+        $this->error('demo:reset needs TELEGRAM_PUBLIC_DEMO=true and a database whose name ends in _demo.');
+
+        return 1;
+    }
+
+    // CASCADE empties every table referencing users (telegram_users, accounts, transactions, budgets, report logs).
+    // Categories, weekly periods and the Telegram offset stay.
+    DB::statement('TRUNCATE users RESTART IDENTITY CASCADE');
+    $this->info('Demo data wiped.');
+})->purpose('Wipe all user data of the public demo instance');
+
+if (config('services.telegram.public_demo')) {
+    Schedule::command('demo:reset')->dailyAt('00:00')->timezone('Asia/Jakarta');
+}
 
 // Monday 08:00 WIB; the following hourly runs only retry failed deliveries (sent ones are skipped).
 Schedule::command('report:weekly')

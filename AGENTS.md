@@ -50,6 +50,7 @@ Test memakai database `finance_test`. Wajib `-e DB_DATABASE=finance_test`: env c
 - Budget: `App\Services\BudgetService` (total atau per kategori pengeluaran, per bulan). `/budget`, `/budget 5jt`, `/budget makanan 1,5jt`, `/budget 2027-01 …`, `/budget hapus [kategori]`. Notifikasi 80% dan 100% dikirim sekali per budget setelah transaksi disimpan/diubah (tabel `budget_notifications`); mengubah nominal budget mengaktifkan ulang notifikasinya.
 - Hanya chat privat yang dilayani (grup diabaikan). Tombol "Simpan" membawa nonce (`ok:<nonce>`) agar tombol lama tidak menyimpan draft yang lebih baru. Balasan "Akses ditolak" maksimal sekali per jam per ID.
 - User pertama kali chat (dan ada di allowlist) otomatis dibuatkan `User` + `TelegramUser`.
+- Demo publik: instance terpisah di `/opt/finance/demo` (`TELEGRAM_PUBLIC_DEMO=true` melewati allowlist, DB `finance_demo`, image `APP_IMAGE=finance-demo`). `demo:reset` menghapus data user tiap 00:00 WIB dan menolak jalan kecuali flag aktif dan nama DB berakhiran `_demo`. Detail di `docs/demo.md`.
 
 ## Catatan test
 
